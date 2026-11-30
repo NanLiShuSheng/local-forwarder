@@ -177,6 +177,20 @@ export function hydrateMockRuleReqxmlInputs(rule: MockRule): MockRule {
   return syncMockRuleReqxmlMatch({ ...rule, requestParams });
 }
 
+function cloneMockRule(rule: MockRule): MockRule {
+  return { ...rule, headers: { ...rule.headers } };
+}
+
+export function mergeMockRulesForEnvironment(
+  sourceRules: readonly MockRule[],
+  targetRules: readonly MockRule[],
+): MockRule[] {
+  const source = sourceRules.map(cloneMockRule);
+  const sourceIds = new Set(source.map((rule) => rule.id));
+  const targetOnly = targetRules.filter((rule) => !sourceIds.has(rule.id)).map(cloneMockRule);
+  return [...source, ...targetOnly];
+}
+
 export function getMockRuleHeaders(rule: Pick<MockRule, "headers" | "body">): Record<string, string> {
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(rule.headers)) {

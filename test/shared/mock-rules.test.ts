@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { LogEntry, MockRule } from "../../src/shared/contracts";
-import { MAX_MOCK_REQUEST_PARAMS_BYTES, canCreateMockRuleFromLogEntry, compactMockRequestParams, createMockRuleDraftFromLogEntry, createMockRuleFromLogEntry, formatMockRequestParams, getMockRuleHeaders, hydrateMockRuleReqxmlInputs, mockRuleMatches, normalizeMockRequestParams, reqxmlMatchFromRequestParams, syncMockRuleReqxmlMatch } from "../../src/shared/mock-rules";
+import { MAX_MOCK_REQUEST_PARAMS_BYTES, canCreateMockRuleFromLogEntry, compactMockRequestParams, createMockRuleDraftFromLogEntry, createMockRuleFromLogEntry, formatMockRequestParams, getMockRuleHeaders, hydrateMockRuleReqxmlInputs, mergeMockRulesForEnvironment, mockRuleMatches, normalizeMockRequestParams, reqxmlMatchFromRequestParams, syncMockRuleReqxmlMatch } from "../../src/shared/mock-rules";
 import { getAppConfigValidationError, getMockTestRequestValidationError, getMockRulesValidationError } from "../../src/shared/validation";
 import { createDefaultConfig } from "../../src/core/config/model";
 
@@ -115,6 +115,47 @@ test("extracts reqxml identity from request parameters and keeps it synchronized
   }));
   assert.equal(cleared.reqxmlAction, undefined);
   assert.equal(cleared.reqxmlServiceId, undefined);
+});
+
+test("merges source mock rules by id and preserves target-only rules", () => {
+  const source = [
+    rule({ id: "A", body: "source-a", headers: { "x-source": "a" } }),
+    rule({ id: "B", body: "source-b" }),
+    rule({ id: "C", body: "source-c" }),
+  ];
+  const target = [
+    rule({ id: "B", body: "target-b", enabled: false }),
+    rule({ id: "X", body: "target-x" }),
+  ];
+
+  const merged = mergeMockRulesForEnvironment(source, target);
+
+  assert.deepEqual(merged.map((entry) => entry.id), ["A", "B", "C", "X"]);
+  assert.equal(merged[1]?.body, "source-b");
+  assert.equal(merged[1]?.enabled, true);
+  assert.equal(merged[3]?.body, "target-x");
+  assert.notEqual(merged[0], source[0]);
+  assert.notEqual(merged[0]?.headers, source[0]?.headers);
+  assert.notEqual(merged[3], target[1]);
+
+  merged[0]!.headers["x-source"] = "changed";
+  merged[3]!.body = "changed";
+  assert.equal(source[0]?.headers["x-source"], "a");
+  assert.equal(target[1]?.body, "target-x");
+});
+
+test("merges empty rule sets without sharing arrays or objects", () => {
+  const targetOnly = [rule({ id: "target" })];
+  const sourceOnly = [rule({ id: "source" })];
+  const copiedTarget = mergeMockRulesForEnvironment([], targetOnly);
+  const copiedSource = mergeMockRulesForEnvironment(sourceOnly, []);
+
+  assert.deepEqual(copiedTarget, targetOnly);
+  assert.notEqual(copiedTarget, targetOnly);
+  assert.notEqual(copiedTarget[0], targetOnly[0]);
+  assert.deepEqual(copiedSource, sourceOnly);
+  assert.notEqual(copiedSource, sourceOnly);
+  assert.notEqual(copiedSource[0], sourceOnly[0]);
 });
 
 test("creates a reusable mock rule from a request log response", () => {
