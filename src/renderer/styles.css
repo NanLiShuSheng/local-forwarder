@@ -2973,6 +2973,23 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .lf-quick-mock-foot { display: flex; align-items: center; justify-content: space-between; gap: 14px; border-top: 1px solid var(--border-subtle); padding: 13px 18px; background: var(--lf-panel-2); }
 .lf-quick-mock-foot > span { color: var(--text-subtle); font-size: 11.5px; }
 .lf-quick-mock-actions { display: flex; align-items: center; gap: 7px; }
+.lf-copy-mock-dialog { width: min(640px, 100%); }
+.lf-copy-mock-content { display: grid; gap: 10px; }
+.lf-copy-mock-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--text-subtle); font-size: 11.5px; }
+.lf-copy-mock-list { max-height: min(420px, 50vh); overflow-y: auto; display: grid; gap: 7px; }
+.lf-copy-mock-option { min-height: 54px; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 10px; align-items: center; border: 1px solid var(--border-subtle); border-radius: 9px; padding: 9px 11px; background: var(--lf-panel-2); cursor: pointer; }
+.lf-copy-mock-option:hover { border-color: var(--lf-accent-line); background: var(--accent-soft); }
+.lf-copy-mock-option.selected { border-color: var(--accent); background: var(--accent-soft); }
+.lf-copy-mock-option input { width: 15px; height: 15px; margin: 0; }
+.lf-copy-mock-copy { min-width: 0; display: grid; gap: 4px; }
+.lf-copy-mock-copy strong { overflow: hidden; color: var(--text-primary); font-size: 12.5px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.lf-copy-mock-copy code { overflow: hidden; color: var(--text-subtle); font: 11px var(--lf-mono); text-overflow: ellipsis; white-space: nowrap; }
+.lf-copy-mock-status { border-radius: 999px; padding: 3px 7px; color: var(--text-subtle); background: var(--panel-background); font-size: 10.5px; }
+.lf-copy-mock-status.running { color: var(--accent-hover); background: var(--accent-soft); }
+.lf-copy-mock-status.starting,
+.lf-copy-mock-status.stopping { color: var(--warning); background: var(--lf-warning-soft); }
+.lf-copy-mock-status.error { color: var(--danger); background: var(--lf-danger-soft); }
+.lf-copy-mock-empty { margin: 0; border: 1px dashed var(--border-default); border-radius: 9px; padding: 28px 16px; color: var(--text-subtle); text-align: center; font-size: 11.5px; }
 
 @media (max-width: 1280px) {
   .lf-mock-layout { grid-template-columns: minmax(230px, 270px) minmax(0, 1fr); }
