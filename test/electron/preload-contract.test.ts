@@ -25,6 +25,7 @@ test("compiled sandbox preload has no runtime dependency on shared contracts", (
   assert.match(preload, /onDecryptionProgress/);
   assert.match(preload, /sendRequest/);
   assert.match(preload, /compareRequests/);
+  assert.match(preload, /copyMockRules: \(sourceInstanceId, targetInstanceIds\) => (?:ipcRenderer|electron_1\.ipcRenderer)\.invoke\(IPC_CHANNELS\.copyMockRules, sourceInstanceId, targetInstanceIds\)/);
   assert.match(preload, /getMapValues/);
   assert.match(preload, /saveMapValues/);
   assert.match(preload, /getFileValues/);

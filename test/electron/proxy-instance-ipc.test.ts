@@ -10,6 +10,8 @@ test("main process uses the proxy workspace manager for instance operations", as
   assert.match(source, /IPC_CHANNELS\.selectProxyInstance/);
   assert.match(source, /IPC_CHANNELS\.createProxyInstance/);
   assert.match(source, /IPC_CHANNELS\.duplicateProxyInstance/);
+  assert.match(source, /IPC_CHANNELS\.copyMockRules/);
+  assert.match(source, /manager\.copyMockRules\(sourceInstanceId, targetInstanceIds\)/);
   assert.match(source, /manager\.stopAll\(\)/);
 });
 

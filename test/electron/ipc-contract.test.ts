@@ -40,6 +40,7 @@ test("IPC channels expose stable runtime commands", () => {
     sendRequest: "request:send",
     compareRequests: "request:compare",
     testMock: "mock:test",
+    copyMockRules: "mock:copy",
     listProxyInstances: "proxy-instances:list",
     selectProxyInstance: "proxy-instances:select",
     createProxyInstance: "proxy-instances:create",

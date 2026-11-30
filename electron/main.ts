@@ -58,6 +58,7 @@ const IPC_CHANNELS = {
   sendRequest: "request:send",
   compareRequests: "request:compare",
   testMock: "mock:test",
+  copyMockRules: "mock:copy",
   listProxyInstances: "proxy-instances:list",
   selectProxyInstance: "proxy-instances:select",
   createProxyInstance: "proxy-instances:create",
@@ -443,6 +444,18 @@ function registerIpcHandlers(policy: RendererSecurityPolicy): void {
       request: payload,
     });
   });
+  registerIpcHandler(policy, IPC_CHANNELS.copyMockRules, async (_event, sourceInstanceId, targetInstanceIds) => {
+    if (typeof sourceInstanceId !== "string" || sourceInstanceId.length === 0) return { ok: false, error: "源环境参数无效" };
+    if (!Array.isArray(targetInstanceIds) || targetInstanceIds.length === 0) return { ok: false, error: "请选择目标环境" };
+    if (!isNonEmptyStringArray(targetInstanceIds)) return { ok: false, error: "目标环境参数无效" };
+    if (new Set(targetInstanceIds).size !== targetInstanceIds.length) return { ok: false, error: "目标环境不能重复" };
+    if (targetInstanceIds.length > manager.list().length) return { ok: false, error: "目标环境数量无效" };
+    try {
+      return await manager.copyMockRules(sourceInstanceId, targetInstanceIds);
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : "复制 Mock 数据失败" };
+    }
+  });
   registerIpcHandler(policy, IPC_CHANNELS.start, (_event, id) => {
     if (updateInstallInProgress) throw new Error("更新安装中，请稍候");
     if (id !== undefined && (typeof id !== "string" || id.length === 0)) throw new Error("代理实例参数无效");
@@ -499,6 +512,10 @@ function registerIpcHandlers(policy: RendererSecurityPolicy): void {
     });
     return true;
   });
+}
+
+function isNonEmptyStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string" && entry.length > 0);
 }
 
 function isStringRecord(value: unknown): value is Record<string, string> {
