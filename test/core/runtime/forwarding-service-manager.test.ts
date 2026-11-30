@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createDefaultConfig } from "../../../src/core/config/model";
 import { ForwardingServiceManager, type ManagedForwardingService } from "../../../src/core/runtime/forwarding-service-manager";
-import type { AppConfig, LogEntry, ProxyWorkspace, RuntimeStatus } from "../../../src/shared/contracts";
+import type { AppConfig, LogEntry, MockRule, ProxyWorkspace, RuntimeStatus } from "../../../src/shared/contracts";
 
 function workspaceWithTwoInstances(): ProxyWorkspace {
   const first = createDefaultConfig();
@@ -22,6 +22,21 @@ function workspaceWithTwoInstances(): ProxyWorkspace {
       { id: "first", name: "行情代理", config: first, ...( { loginCache: { TOKEN: "first-token" } } as any) },
       { id: "second", name: "业务办理代理", config: second, ...( { loginCache: { TOKEN: "second-token" } } as any) },
     ],
+  };
+}
+
+function mockRule(id: string, body: string): MockRule {
+  return {
+    id,
+    name: `Mock ${id}`,
+    enabled: true,
+    method: "POST",
+    match: `/api/${id}`,
+    matchType: "exact",
+    status: 200,
+    delayMs: 0,
+    headers: { "content-type": "application/json" },
+    body,
   };
 }
 
@@ -97,6 +112,89 @@ test("persists mock rules through the managed service", async () => {
   await manager.saveConfig(config);
   assert.deepEqual(manager.getConfig().mockRules, config.mockRules);
   assert.deepEqual(savedWorkspace?.instances.find((instance) => instance.id === "first")?.config.mockRules, config.mockRules);
+});
+
+test("copies all mock rules to multiple environments and merges by id", async () => {
+  const workspace = workspaceWithTwoInstances();
+  const third = createDefaultConfig();
+  third.server.port = 18082;
+  workspace.instances.push({ id: "third", name: "测试代理", config: third, loginCache: {} });
+  workspace.instances[0]!.config.mockRules = [mockRule("A", "source-a"), mockRule("B", "source-b")];
+  workspace.instances[1]!.config.mockRules = [mockRule("B", "target-b"), mockRule("X", "target-x")];
+  let savedWorkspace: ProxyWorkspace | undefined;
+  const manager = new ForwardingServiceManager({
+    workspace,
+    workspaceStore: { save: async (next) => { savedWorkspace = next; } },
+    serviceFactory: fakeFactory(),
+  });
+
+  const result = await manager.copyMockRules("first", ["second", "third"]);
+
+  assert.equal(result.ok, true);
+  assert.equal(result.copiedRuleCount, 2);
+  assert.deepEqual(result.copiedInstanceIds, ["second", "third"]);
+  assert.deepEqual(result.failedInstances, []);
+  assert.deepEqual(manager.getConfig("second").mockRules?.map((entry) => entry.id), ["A", "B", "X"]);
+  assert.equal(manager.getConfig("second").mockRules?.[1]?.body, "source-b");
+  assert.deepEqual(manager.getConfig("third").mockRules?.map((entry) => entry.id), ["A", "B"]);
+  assert.deepEqual(manager.getConfig("first").mockRules?.map((entry) => entry.id), ["A", "B"]);
+  assert.deepEqual(savedWorkspace?.instances.find((entry) => entry.id === "second")?.config.mockRules?.map((entry) => entry.id), ["A", "B", "X"]);
+});
+
+test("copies mock rules into a running target without stopping it", async () => {
+  const workspace = workspaceWithTwoInstances();
+  workspace.instances[0]!.config.mockRules = [mockRule("A", "source-a")];
+  const manager = new ForwardingServiceManager({ workspace, workspaceStore: { save: async () => undefined }, serviceFactory: fakeFactory() });
+  await manager.start("second");
+
+  const result = await manager.copyMockRules("first", ["second"]);
+
+  assert.equal(result.ok, true);
+  assert.equal(manager.status("second").state, "running");
+  assert.equal(manager.getConfig("second").mockRules?.[0]?.body, "source-a");
+});
+
+test("rejects invalid mock copy targets before writing", async () => {
+  const workspace = workspaceWithTwoInstances();
+  workspace.instances[0]!.config.mockRules = [mockRule("A", "source-a")];
+  const manager = new ForwardingServiceManager({ workspace, workspaceStore: { save: async () => undefined }, serviceFactory: fakeFactory() });
+
+  await assert.rejects(() => manager.copyMockRules("first", []), /请选择目标环境/);
+  await assert.rejects(() => manager.copyMockRules("first", ["first"]), /源环境不能作为目标环境/);
+  await assert.rejects(() => manager.copyMockRules("first", ["second", "second"]), /目标环境不能重复/);
+  await assert.rejects(() => manager.copyMockRules("missing", ["second"]), /代理实例不存在/);
+  await assert.rejects(() => manager.copyMockRules("first", ["missing"]), /代理实例不存在/);
+
+  workspace.instances[0]!.config.mockRules = [];
+  const emptyManager = new ForwardingServiceManager({ workspace, workspaceStore: { save: async () => undefined }, serviceFactory: fakeFactory() });
+  await assert.rejects(() => emptyManager.copyMockRules("first", ["second"]), /没有可复制的 Mock 规则/);
+});
+
+test("reports failed and unprocessed target environments", async () => {
+  const workspace = workspaceWithTwoInstances();
+  const third = createDefaultConfig();
+  third.server.port = 18082;
+  workspace.instances.push({ id: "third", name: "测试代理", config: third, loginCache: {} });
+  workspace.instances[0]!.config.mockRules = [mockRule("A", "source-a")];
+  const manager = new ForwardingServiceManager({
+    workspace,
+    workspaceStore: { save: async () => undefined },
+    serviceFactory: (config, persistence) => {
+      const service = fakeFactory()(config, persistence);
+      return config.server.port === 18081
+        ? { ...service, saveConfig: async () => { throw new Error("磁盘写入失败"); } }
+        : service;
+    },
+  });
+
+  const result = await manager.copyMockRules("first", ["second", "third"]);
+
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.copiedInstanceIds, []);
+  assert.deepEqual(result.failedInstances?.map((entry) => [entry.id, entry.error]), [
+    ["second", "磁盘写入失败"],
+    ["third", "未执行"],
+  ]);
 });
 
 test("starts and stops all proxy instances", async () => {

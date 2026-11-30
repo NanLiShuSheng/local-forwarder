@@ -203,6 +203,18 @@ export interface ProxyInstanceSummary {
   status: RuntimeStatus;
 }
 
+export interface CopyMockRulesFailure {
+  id: string;
+  name: string;
+  error: string;
+}
+
+export interface CopyMockRulesResult extends OperationResult {
+  copiedRuleCount?: number;
+  copiedInstanceIds?: string[];
+  failedInstances?: CopyMockRulesFailure[];
+}
+
 export interface OperationResult {
   ok: boolean;
   error?: string;
@@ -371,6 +383,7 @@ export interface ForwarderApi {
   sendRequest(request: ManualRequestConfig): Promise<ManualRequestResponse>;
   compareRequests(request: ResponseCompareRequest): Promise<ResponseCompareResult>;
   testMock(request: MockTestRequest): Promise<MockTestResponse>;
+  copyMockRules(sourceInstanceId: string, targetInstanceIds: string[]): Promise<CopyMockRulesResult>;
   start(id?: string): Promise<RuntimeStatus>;
   stop(id?: string): Promise<RuntimeStatus>;
   startAll(): Promise<OperationResult>;
@@ -417,6 +430,7 @@ export const IPC_CHANNELS = {
   sendRequest: "request:send",
   compareRequests: "request:compare",
   testMock: "mock:test",
+  copyMockRules: "mock:copy",
   listProxyInstances: "proxy-instances:list",
   selectProxyInstance: "proxy-instances:select",
   createProxyInstance: "proxy-instances:create",

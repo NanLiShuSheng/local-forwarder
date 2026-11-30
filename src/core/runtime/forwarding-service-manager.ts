@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 import path from "node:path";
-import type { AppConfig, LogEntry, ProxyInstance, ProxyInstanceSummary, ProxyWorkspace, RuntimeStatus } from "../../shared/contracts";
+import type { AppConfig, CopyMockRulesResult, LogEntry, ProxyInstance, ProxyInstanceSummary, ProxyWorkspace, RuntimeStatus } from "../../shared/contracts";
 import { createDefaultConfig } from "../config/model";
+import { mergeMockRulesForEnvironment } from "../../shared/mock-rules";
 import { ForwardingService, type ForwardingServiceOptions } from "./forwarding-service";
 import { createTztCodecPool, type TztCodec } from "../tcp/tzt-codec";
 
@@ -148,6 +149,48 @@ export class ForwardingServiceManager {
     const instance = this.currentInstance();
     const service = this.requireService();
     await service.saveConfig({ ...config, localValues: this.runtimeValues(instance), mapValues: service.getMapValues() });
+  }
+
+  public async copyMockRules(sourceInstanceId: string, targetInstanceIds: string[]): Promise<CopyMockRulesResult> {
+    this.requireInstance(sourceInstanceId);
+    if (targetInstanceIds.length === 0) throw new Error("请选择目标环境");
+    if (targetInstanceIds.length > this.workspace.instances.length) throw new Error("目标环境数量无效");
+    if (new Set(targetInstanceIds).size !== targetInstanceIds.length) throw new Error("目标环境不能重复");
+    if (targetInstanceIds.includes(sourceInstanceId)) throw new Error("源环境不能作为目标环境");
+    for (const id of targetInstanceIds) this.requireInstance(id);
+
+    const sourceRules = clone(this.requireService(sourceInstanceId).getConfig().mockRules ?? []);
+    if (sourceRules.length === 0) throw new Error("当前环境没有可复制的 Mock 规则");
+
+    const copiedInstanceIds: string[] = [];
+    const failedInstances: NonNullable<CopyMockRulesResult["failedInstances"]> = [];
+    for (const [index, targetId] of targetInstanceIds.entries()) {
+      const target = this.requireInstance(targetId);
+      if (failedInstances.length > 0) {
+        failedInstances.push({ id: targetId, name: target.name, error: "未执行" });
+        continue;
+      }
+      try {
+        const service = this.requireService(targetId);
+        const targetConfig = service.getConfig();
+        const mockRules = mergeMockRulesForEnvironment(sourceRules, targetConfig.mockRules ?? []);
+        await service.saveConfig({ ...targetConfig, mockRules });
+        copiedInstanceIds.push(targetId);
+      } catch (error) {
+        failedInstances.push({
+          id: targetId,
+          name: target.name,
+          error: error instanceof Error ? error.message : `第 ${index + 1} 个目标环境保存失败`,
+        });
+      }
+    }
+
+    return {
+      ok: failedInstances.length === 0,
+      copiedRuleCount: sourceRules.length,
+      copiedInstanceIds,
+      failedInstances,
+    };
   }
 
   public async start(id = this.workspace.selectedInstanceId): Promise<RuntimeStatus> {
