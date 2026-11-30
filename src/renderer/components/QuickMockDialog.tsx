@@ -7,11 +7,14 @@ import {
   createMockRuleDraftFromLogEntry,
   formatMockBodyForEditing,
   formatMockRequestParams,
+  hydrateMockRuleReqxmlInputs,
   isJsonText,
   isReqxmlMockPath,
   isReservedMockPath,
   mockRuleNameForRequest,
   mockRequestMethodForLog,
+  reqxmlMatchFromRequestParams,
+  syncMockRuleReqxmlMatch,
 } from "../../shared/mock-rules";
 import { getMockRulesValidationError } from "../../shared/validation";
 import { H5Select } from "./H5Select";
@@ -87,13 +90,11 @@ export function getQuickMockDraftError(rule: MockRule): string | undefined {
 }
 
 export function QuickMockDialog({ entry, initialRule, onClose, onSave }: QuickMockDialogProps) {
-  const initial = useMemo(() => initialRule ?? (entry === undefined ? createEmptyQuickMockDraft() : createQuickMockDraft(entry)), [entry, initialRule]);
+  const initial = useMemo(() => hydrateMockRuleReqxmlInputs(initialRule ?? (entry === undefined ? createEmptyQuickMockDraft() : createQuickMockDraft(entry))), [entry, initialRule]);
   const creating = entry === undefined;
   const [name, setName] = useState(initial.name);
   const [method, setMethod] = useState<MockRuleMethod>(initial.method);
   const [match, setMatch] = useState(initial.match);
-  const [reqxmlAction, setReqxmlAction] = useState(initial.reqxmlAction ?? "");
-  const [reqxmlServiceId, setReqxmlServiceId] = useState(initial.reqxmlServiceId ?? "");
   const [statusText, setStatusText] = useState(String(initial.status));
   const [requestParams, setRequestParams] = useState(formatMockRequestParams(initial.requestParams));
   const [body, setBody] = useState(() => formatMockBodyForEditing(initial.body));
@@ -105,25 +106,24 @@ export function QuickMockDialog({ entry, initialRule, onClose, onSave }: QuickMo
   const busy = savingAction !== undefined;
   const status = Number(statusText);
   const reqxmlMatch = isReqxmlMockPath(match);
+  const reqxmlIdentity = useMemo(() => reqxmlMatch ? reqxmlMatchFromRequestParams(requestParams) : {}, [requestParams, reqxmlMatch]);
   const automaticName = useMemo(
-    () => mockRuleNameForRequest(method, match, reqxmlMatch ? reqxmlAction : undefined, reqxmlMatch ? reqxmlServiceId : undefined),
-    [match, method, reqxmlAction, reqxmlMatch, reqxmlServiceId],
+    () => mockRuleNameForRequest(method, match, reqxmlIdentity.reqxmlAction, reqxmlIdentity.reqxmlServiceId),
+    [match, method, reqxmlIdentity],
   );
-  const rule: MockRule = {
+  const rule: MockRule = syncMockRuleReqxmlMatch({
     id: initial.id,
     name,
     enabled: true,
     method,
     match,
     matchType: "exact",
-    ...(reqxmlMatch && reqxmlAction.trim() !== "" ? { reqxmlAction: reqxmlAction.trim() } : {}),
-    ...(reqxmlMatch && reqxmlServiceId.trim() !== "" ? { reqxmlServiceId: reqxmlServiceId.trim() } : {}),
     ...(requestParams.trim() === "" ? {} : { requestParams }),
     status,
     delayMs: 0,
     headers: headersForBody(body),
     body,
-  };
+  });
   const validationError = getQuickMockDraftError(rule);
   const responseIsJson = body.trim() !== "" && isJsonText(body);
   const responseBytes = utf8ByteLength(body);
@@ -178,18 +178,14 @@ export function QuickMockDialog({ entry, initialRule, onClose, onSave }: QuickMo
       <div className="lf-quick-mock-content">
         <div className="lf-quick-mock-grid">
           <section className="lf-quick-mock-section">
-            <div className="lf-quick-mock-section-head"><div><h3>请求</h3><span>{reqxmlMatch ? "reqxml 按 action / serviceId 精确匹配" : "Mock 按方法 + 路径匹配"}</span></div><span className="lf-mock-method">{method}</span></div>
+            <div className="lf-quick-mock-section-head"><div><h3>请求</h3><span>{reqxmlMatch ? "reqxml 从请求参数自动提取功能号和 serviceId" : "Mock 按方法 + 路径匹配"}</span></div><span className="lf-mock-method">{method}</span></div>
             <div className="lf-quick-mock-line">
               <label className="lf-mock-field"><span>方法</span><H5Select className="h5-select-wide" size="md" ariaLabel="Mock 请求方法" value={method} options={quickMockMethodOptions} onChange={setMethod} /></label>
               <label className="lf-mock-field"><span>匹配路径</span><input aria-label="Mock 匹配路径" className="lf-mono" value={match} spellCheck={false} onChange={(event) => setMatch(event.target.value)} /></label>
             </div>
-            {reqxmlMatch && <div className="lf-quick-mock-reqxml-grid">
-              <label className="lf-mock-field"><span>action</span><input aria-label="reqxml action" className="lf-mono" placeholder="例如 187" value={reqxmlAction} spellCheck={false} onChange={(event) => setReqxmlAction(event.target.value)} /></label>
-              <label className="lf-mock-field"><span>serviceId</span><input aria-label="reqxml serviceId" className="lf-mono" placeholder="可选" value={reqxmlServiceId} spellCheck={false} onChange={(event) => setReqxmlServiceId(event.target.value)} /></label>
-            </div>}
             <label className="lf-mock-field"><span>规则名称</span><input aria-label="Mock 规则名称" value={name} onChange={(event) => { nameTouchedRef.current = true; setName(event.target.value); }} /></label>
-            <label className="lf-mock-field lf-quick-mock-text-field"><span>请求参数</span><textarea className="lf-quick-mock-textarea request" aria-label="Mock 请求参数" value={requestParams} spellCheck={false} onChange={(event) => setRequestParams(event.target.value)} /></label>
-            <div className="lf-quick-mock-meta"><span>{formatBytes(requestParamsBytes)} / 16 KB</span><span>{reqxmlMatch ? "请求现场仅存档，action / serviceId 参与匹配" : "保留请求现场，不参与路径匹配"}</span></div>
+            <label className="lf-mock-field lf-quick-mock-text-field"><span>请求参数</span><textarea className="lf-quick-mock-textarea request" aria-label="Mock 请求参数" placeholder={reqxmlMatch ? "例如 action=187&usercode=10076892" : undefined} value={requestParams} spellCheck={false} onChange={(event) => setRequestParams(event.target.value)} /></label>
+            <div className="lf-quick-mock-meta"><span>{formatBytes(requestParamsBytes)} / 16 KB</span><span>{reqxmlMatch ? "action / serviceId 自动从请求参数提取" : "保留请求现场，不参与路径匹配"}</span></div>
           </section>
 
           <section className="lf-quick-mock-section">

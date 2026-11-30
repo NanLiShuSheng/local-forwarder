@@ -8,10 +8,12 @@ import {
   compactMockRequestParams,
   formatMockBodyForEditing,
   formatMockRequestParams,
+  hydrateMockRuleReqxmlInputs,
   isJsonText,
   isReqxmlMockPath,
   isReservedMockPath,
   mockRequestMethodForLog,
+  syncMockRuleReqxmlMatch,
 } from "../../shared/mock-rules";
 import { getMockRulesValidationError } from "../../shared/validation";
 import { mergePersistedMockRules } from "../mock-rule-sync";
@@ -73,24 +75,27 @@ export function mockTestBodyForRule(rule: Pick<MockRule, "match" | "reqxmlAction
   }).toString();
 }
 
-export function mockRuleListLabel(rule: Pick<MockRule, "name" | "method" | "match" | "matchType" | "reqxmlAction" | "reqxmlServiceId">): { title: string; subtitle: string } {
+export function mockRuleListLabel(rule: Pick<MockRule, "name" | "method" | "match" | "matchType" | "reqxmlAction" | "reqxmlServiceId">): { title: string; subtitle: string; action?: string } {
   if (isReqxmlMockPath(rule.match)) {
     const action = rule.reqxmlAction?.trim();
     const serviceId = rule.reqxmlServiceId?.trim().split(".").filter((part) => part !== "").at(-1);
     const identity = action !== undefined && action !== "" && serviceId !== undefined && serviceId !== ""
       ? `${action}/${serviceId}`
       : action !== undefined && action !== "" ? action : serviceId !== undefined && serviceId !== "" ? serviceId : rule.name;
-    return { title: identity, subtitle: `${rule.method} ${rule.match}` };
+    return { title: identity, subtitle: `${rule.method} ${rule.match}`, ...(action === undefined || action === "" ? {} : { action }) };
   }
   return { title: rule.name, subtitle: `${rule.match}${rule.matchType === "prefix" ? "*" : ""}` };
 }
 
 function cloneRules(rules: readonly MockRule[]): MockRule[] {
-  return rules.map((rule) => ({
-    ...rule,
-    headers: { ...rule.headers },
-    ...(rule.requestParams === undefined ? {} : { requestParams: formatMockRequestParams(rule.requestParams) }),
-  }));
+  return rules.map((rule) => {
+    const hydrated = hydrateMockRuleReqxmlInputs(rule);
+    return {
+      ...hydrated,
+      headers: { ...hydrated.headers },
+      ...(hydrated.requestParams === undefined ? {} : { requestParams: formatMockRequestParams(hydrated.requestParams) }),
+    };
+  });
 }
 
 function rulesSignature(rules: readonly MockRule[] | undefined): string {
@@ -280,7 +285,7 @@ export function MockPage({ config, status, instanceName, logs, focusRuleId, onFo
 
   const updateSelected = (patch: Partial<MockRule>) => {
     if (selected === undefined) return;
-    updateRule(selected.id, (rule) => ({ ...rule, ...patch }));
+    updateRule(selected.id, (rule) => syncMockRuleReqxmlMatch({ ...rule, ...patch }));
   };
 
   const saveRules = async (nextRules: MockRule[], successMessage = "Mock 规则已保存"): Promise<boolean> => {
@@ -510,7 +515,7 @@ export function MockPage({ config, status, instanceName, logs, focusRuleId, onFo
     <div className="lf-mock-layout">
       <section className="lf-panel lf-mock-rules-panel">
         <div className="lf-mock-panel-head"><div><h2>规则</h2><span>{rules.length} 条 · 首条命中生效</span></div></div>
-        <div className="lf-mock-rule-search"><WorkspaceIcon name="search" className="lf-icon" /><input aria-label="搜索 Mock 规则" placeholder="搜索名称、路径或方法" value={query} onChange={(event) => setQuery(event.target.value)} /></div>
+        <div className="lf-mock-rule-search"><WorkspaceIcon name="search" className="lf-icon" /><input aria-label="搜索 Mock 规则" placeholder="搜索名称、路径或功能号" value={query} onChange={(event) => setQuery(event.target.value)} /></div>
         <div className="lf-mock-rule-list" role="listbox" aria-label="Mock 规则">
           {visibleRules.length === 0 ? <div className="lf-mock-rule-empty"><WorkspaceIcon name="mock" /><strong>{rules.length === 0 ? "还没有 Mock 规则" : "没有匹配的规则"}</strong><span>{rules.length === 0 ? "新建一条规则，或从真实请求日志生成。" : "换一个关键词试试。"}</span></div> : visibleRules.map((rule) => {
             const order = rules.findIndex((candidate) => candidate.id === rule.id) + 1;
@@ -520,7 +525,7 @@ export function MockPage({ config, status, instanceName, logs, focusRuleId, onFo
               <button className="lf-mock-rule-main" type="button" role="option" aria-selected={rule.id === selected?.id} onClick={() => setSelectedId(rule.id)}>
                 <span className="lf-mock-rule-order">{order}</span>
                 <span className={methodClass(rule.method)}>{rule.method}</span>
-                <span className="lf-mock-rule-copy"><strong>{label.title}</strong><code>{label.subtitle}</code></span>
+                <span className="lf-mock-rule-copy"><strong>{label.action === undefined ? label.title : <><span className="lf-mock-rule-action">{label.action}</span>{label.title.slice(label.action.length)}</>}</strong><code>{label.subtitle}</code></span>
                 <span className="lf-mock-rule-meta"><b className={rule.enabled ? "success" : "idle"}>{rule.status}</b>{!ruleJsonValid && <i title="响应体不是有效 JSON">!</i>}</span>
               </button>
               <button className={`lf-mock-mini-toggle${rule.enabled ? " on" : ""}`} type="button" aria-label={rule.enabled ? `停用${rule.name}` : `启用${rule.name}`} aria-pressed={rule.enabled} onClick={() => void toggleRule(rule)}><span /></button>
@@ -538,21 +543,16 @@ export function MockPage({ config, status, instanceName, logs, focusRuleId, onFo
           </div>
 
           <div className="lf-mock-form">
-            <div className="lf-mock-section-label"><span>匹配请求</span><small>{reqxmlMatch ? "reqxml 按 action / serviceId 匹配，其余参数忽略" : "仅匹配 URL 路径，不包含查询参数"}</small></div>
+            <div className="lf-mock-section-label"><span>匹配请求</span><small>{reqxmlMatch ? "reqxml 从请求入参自动提取功能号和 serviceId" : "仅匹配 URL 路径，不包含查询参数"}</small></div>
             <div className="lf-mock-match-grid">
               <label className="lf-mock-field"><span>方法</span><H5Select className="h5-select-wide" size="md" ariaLabel="Mock 方法" value={selected.method} options={methodSelectOptions} onChange={(method) => updateSelected({ method })} /></label>
               <label className="lf-mock-field lf-mock-path-field"><span>路径</span><input className="lf-mono" value={selected.match} onChange={(event) => updateSelected({ match: event.target.value })} placeholder="/api/login" /></label>
               <label className="lf-mock-field"><span>匹配方式</span><H5Select className="h5-select-wide" size="md" ariaLabel="Mock 匹配方式" value={selected.matchType ?? "exact"} options={[{ value: "exact", label: "完全匹配" }, { value: "prefix", label: "前缀匹配" }]} onChange={(matchType) => updateSelected({ matchType })} /></label>
             </div>
-            {reqxmlMatch && <div className="lf-mock-submatch-grid">
-              <label className="lf-mock-field"><span>reqxml action</span><input aria-label="reqxml action" className="lf-mono" placeholder="例如 187" value={selected.reqxmlAction ?? ""} onChange={(event) => updateSelected({ reqxmlAction: event.target.value.trim() === "" ? undefined : event.target.value })} /></label>
-              <label className="lf-mock-field"><span>reqxml serviceId</span><input aria-label="reqxml serviceId" className="lf-mono" placeholder="可选" value={selected.reqxmlServiceId ?? ""} onChange={(event) => updateSelected({ reqxmlServiceId: event.target.value.trim() === "" ? undefined : event.target.value })} /></label>
-            </div>}
-            {reqxmlMatch && <p className="lf-mock-inline-hint">从 reqxml 的查询参数或表单请求体中读取 action / serviceId；留空表示匹配全部 /reqxml。</p>}
             {(reservedPath || !selected.match.startsWith("/")) && <p className="lf-mock-inline-warning">路径必须以 / 开头，且不能占用 /reqlocal、/login 等内置接口。</p>}
             <div className="lf-mock-body-head"><div><strong>请求入参</strong><span>每行一个参数 · {formatBytes(utf8ByteLength(selected.requestParams ?? ""))}</span></div><div><span>用于保存和规则测试</span><button className="lf-text-button" type="button" disabled={(selected.requestParams ?? "").trim() === ""} onClick={() => updateSelected({ requestParams: formatMockRequestParams(selected.requestParams) })}>格式化</button></div></div>
-            <textarea aria-label="Mock 请求入参" className="lf-mock-request-input" placeholder={reqxmlMatch ? "例如 action=187&serviceId=esb.wwygt.zhcx.cxkhxx" : "请求体（可选）"} value={selected.requestParams ?? ""} spellCheck={false} onChange={(event) => updateSelected({ requestParams: event.target.value })} />
-            <p className="lf-mock-inline-hint">入参仅用于保存和规则测试；reqxml 的匹配仍以 action / serviceId 为准。</p>
+            <textarea aria-label="Mock 请求入参" className="lf-mock-request-input" placeholder={reqxmlMatch ? "例如 action=187&usercode=10076892" : "请求体（可选）"} value={selected.requestParams ?? ""} spellCheck={false} onChange={(event) => updateSelected({ requestParams: event.target.value })} />
+            <p className="lf-mock-inline-hint">{reqxmlMatch ? "action / serviceId 会自动从请求入参中提取并用于匹配；全部不填表示匹配 /reqxml。" : "请求入参用于保存和规则测试。"}</p>
             {utf8ByteLength(selected.requestParams ?? "") > MAX_MOCK_REQUEST_PARAMS_BYTES && <p className="lf-mock-inline-warning">请求参数超过 16 KB，保存会被拒绝。</p>}
 
             <div className="lf-mock-section-label"><span>返回响应</span><small>命中后直接返回本地数据</small></div>

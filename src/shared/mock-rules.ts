@@ -122,6 +122,61 @@ export function formatMockRequestParams(value: string | undefined): string {
   return parts.length > 1 && parts.every((line) => line.includes("=")) ? parts.join("\n") : normalized;
 }
 
+export interface ReqxmlMatchFromRequestParams {
+  reqxmlAction?: string;
+  reqxmlServiceId?: string;
+}
+
+function lastRequestParamValue(entries: readonly { key: string; value: string }[], name: string): string | undefined {
+  const normalizedName = name.toLowerCase();
+  let found: string | undefined;
+  for (const entry of entries) {
+    if (entry.key.toLowerCase() === normalizedName) found = entry.value;
+  }
+  const trimmed = found?.trim();
+  return trimmed === undefined || trimmed === "" ? undefined : trimmed;
+}
+
+export function reqxmlMatchFromRequestParams(requestParams: string | undefined): ReqxmlMatchFromRequestParams {
+  const normalized = compactMockRequestParams(requestParams);
+  if (normalized === "") return {};
+  const parsed = parseLogRequestParams(`POST /reqxml\n\n${normalized}`);
+  const entries = [...parsed.query, ...parsed.body];
+  const reqxmlAction = lastRequestParamValue(entries, "action");
+  const reqxmlServiceId = lastRequestParamValue(entries, "serviceId");
+  return {
+    ...(reqxmlAction === undefined ? {} : { reqxmlAction }),
+    ...(reqxmlServiceId === undefined ? {} : { reqxmlServiceId }),
+  };
+}
+
+export function syncMockRuleReqxmlMatch(rule: MockRule): MockRule {
+  const next = { ...rule };
+  delete next.reqxmlAction;
+  delete next.reqxmlServiceId;
+  if (!isReqxmlMockPath(next.match)) return next;
+  return { ...next, ...reqxmlMatchFromRequestParams(next.requestParams) };
+}
+
+export function hydrateMockRuleReqxmlInputs(rule: MockRule): MockRule {
+  if (!isReqxmlMockPath(rule.match)) return syncMockRuleReqxmlMatch(rule);
+
+  const existing = reqxmlMatchFromRequestParams(rule.requestParams);
+  const missing: Array<[string, string]> = [];
+  if (existing.reqxmlAction === undefined && rule.reqxmlAction !== undefined && rule.reqxmlAction.trim() !== "") {
+    missing.push(["action", rule.reqxmlAction.trim()]);
+  }
+  if (existing.reqxmlServiceId === undefined && rule.reqxmlServiceId !== undefined && rule.reqxmlServiceId.trim() !== "") {
+    missing.push(["serviceId", rule.reqxmlServiceId.trim()]);
+  }
+  if (missing.length === 0) return syncMockRuleReqxmlMatch(rule);
+
+  const base = compactMockRequestParams(rule.requestParams);
+  const addition = new URLSearchParams(missing).toString();
+  const requestParams = base === "" ? addition : `${base}&${addition}`;
+  return syncMockRuleReqxmlMatch({ ...rule, requestParams });
+}
+
 export function getMockRuleHeaders(rule: Pick<MockRule, "headers" | "body">): Record<string, string> {
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(rule.headers)) {
@@ -187,17 +242,6 @@ function requestSourceForLog(entry: LogEntry): string {
   return entry.requestParams !== undefined && entry.requestParams.trim() !== "" ? entry.requestParams : entry.message;
 }
 
-function requestParamForLog(entry: LogEntry, name: string): string | undefined {
-  const parsed = parseLogRequestParams(requestSourceForLog(entry));
-  const normalizedName = name.toLowerCase();
-  let value: string | undefined;
-  for (const entryValue of [...parsed.query, ...parsed.body]) {
-    if (entryValue.key.toLowerCase() === normalizedName) value = entryValue.value;
-  }
-  const trimmed = value?.trim();
-  return trimmed === undefined || trimmed === "" ? undefined : trimmed;
-}
-
 export function mockRequestMethodForLog(entry: LogEntry): MockRuleMethod {
   return mockMethodFromRequestLine(requestSourceForLog(entry));
 }
@@ -216,26 +260,31 @@ export function createMockRuleDraftFromLogEntry(entry: LogEntry, id: string): Mo
   const path = mockRequestPathForLog(entry);
   if (path === undefined) return undefined;
   const method = mockRequestMethodForLog(entry);
-  const reqxmlAction = isReqxmlMockPath(path) ? requestParamForLog(entry, "action") : undefined;
-  const reqxmlServiceId = isReqxmlMockPath(path) ? requestParamForLog(entry, "serviceId") : undefined;
   const body = truncateUtf8(entry.responseData ?? "", MAX_MOCK_RESPONSE_BODY_BYTES);
-  const requestParams = truncateUtf8(formatMockRequestParams(entry.requestParams), MAX_MOCK_REQUEST_PARAMS_BYTES);
-  const ruleName = mockRuleNameForRequest(method, path, reqxmlAction, reqxmlServiceId);
-  return {
+  let requestParams = truncateUtf8(formatMockRequestParams(entry.requestParams), MAX_MOCK_REQUEST_PARAMS_BYTES);
+  const reqxmlIdentity = isReqxmlMockPath(path)
+    ? reqxmlMatchFromRequestParams(requestParams === "" ? requestSourceForLog(entry) : requestParams)
+    : {};
+  if (requestParams === "" && (reqxmlIdentity.reqxmlAction !== undefined || reqxmlIdentity.reqxmlServiceId !== undefined)) {
+    requestParams = new URLSearchParams({
+      ...(reqxmlIdentity.reqxmlAction === undefined ? {} : { action: reqxmlIdentity.reqxmlAction }),
+      ...(reqxmlIdentity.reqxmlServiceId === undefined ? {} : { serviceId: reqxmlIdentity.reqxmlServiceId }),
+    }).toString();
+  }
+  const ruleName = mockRuleNameForRequest(method, path, reqxmlIdentity.reqxmlAction, reqxmlIdentity.reqxmlServiceId);
+  return syncMockRuleReqxmlMatch({
     id,
     name: ruleName,
     enabled: true,
     method,
     match: path,
     matchType: "exact",
-    ...(reqxmlAction === undefined ? {} : { reqxmlAction }),
-    ...(reqxmlServiceId === undefined ? {} : { reqxmlServiceId }),
     ...(requestParams === "" ? {} : { requestParams }),
     status: entry.statusCode !== undefined && entry.statusCode >= 100 && entry.statusCode <= 599 ? entry.statusCode : 200,
     delayMs: 0,
     headers: { "content-type": isJsonText(body) ? "application/json; charset=utf-8" : "text/plain; charset=utf-8" },
     body,
-  };
+  });
 }
 
 export function createMockRuleFromLogEntry(entry: LogEntry, id: string): MockRule | undefined {

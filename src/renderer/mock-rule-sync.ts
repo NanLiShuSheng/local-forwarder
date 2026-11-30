@@ -1,7 +1,9 @@
 import type { MockRule } from "../shared/contracts";
+import { hydrateMockRuleReqxmlInputs } from "../shared/mock-rules";
 
 function cloneRule(rule: MockRule): MockRule {
-  return { ...rule, headers: { ...rule.headers } };
+  const hydrated = hydrateMockRuleReqxmlInputs(rule);
+  return { ...hydrated, headers: { ...hydrated.headers } };
 }
 
 export interface MergedMockRules {

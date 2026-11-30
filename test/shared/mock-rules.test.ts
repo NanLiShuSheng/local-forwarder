@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { LogEntry, MockRule } from "../../src/shared/contracts";
-import { MAX_MOCK_REQUEST_PARAMS_BYTES, canCreateMockRuleFromLogEntry, compactMockRequestParams, createMockRuleDraftFromLogEntry, createMockRuleFromLogEntry, formatMockRequestParams, getMockRuleHeaders, mockRuleMatches, normalizeMockRequestParams } from "../../src/shared/mock-rules";
+import { MAX_MOCK_REQUEST_PARAMS_BYTES, canCreateMockRuleFromLogEntry, compactMockRequestParams, createMockRuleDraftFromLogEntry, createMockRuleFromLogEntry, formatMockRequestParams, getMockRuleHeaders, hydrateMockRuleReqxmlInputs, mockRuleMatches, normalizeMockRequestParams, reqxmlMatchFromRequestParams, syncMockRuleReqxmlMatch } from "../../src/shared/mock-rules";
 import { getAppConfigValidationError, getMockTestRequestValidationError, getMockRulesValidationError } from "../../src/shared/validation";
 import { createDefaultConfig } from "../../src/core/config/model";
 
@@ -76,6 +76,45 @@ test("mock request parameters keep only request data and can be formatted by par
   assert.equal(compactMockRequestParams(formatted), normalized);
   assert.equal(normalizeMockRequestParams("GET /reqxml?action=187"), "action=187");
   assert.equal(normalizeMockRequestParams("action=187&serviceId=esb.demo"), "action=187&serviceId=esb.demo");
+});
+
+test("extracts reqxml identity from request parameters and keeps it synchronized", () => {
+  assert.deepEqual(reqxmlMatchFromRequestParams("POST /reqxml?action=187&serviceId=esb.customer.detail"), {
+    reqxmlAction: "187",
+    reqxmlServiceId: "esb.customer.detail",
+  });
+  assert.deepEqual(reqxmlMatchFromRequestParams("action=187\nserviceId=esb.customer.detail"), {
+    reqxmlAction: "187",
+    reqxmlServiceId: "esb.customer.detail",
+  });
+  assert.deepEqual(reqxmlMatchFromRequestParams("ACTION=188&SERVICEID=esb.demo"), {
+    reqxmlAction: "188",
+    reqxmlServiceId: "esb.demo",
+  });
+  assert.deepEqual(reqxmlMatchFromRequestParams("USER_TOKEN=demo"), {});
+
+  const hydrated = hydrateMockRuleReqxmlInputs(rule({ match: "/reqxml", reqxmlAction: "187", reqxmlServiceId: "esb.demo" }));
+  assert.equal(hydrated.requestParams, "action=187&serviceId=esb.demo");
+  assert.equal(hydrated.reqxmlAction, "187");
+  assert.equal(hydrated.reqxmlServiceId, "esb.demo");
+
+  const synchronized = syncMockRuleReqxmlMatch(rule({
+    match: "/reqxml",
+    reqxmlAction: "187",
+    reqxmlServiceId: "esb.demo",
+    requestParams: "action=188&serviceId=esb.changed",
+  }));
+  assert.equal(synchronized.reqxmlAction, "188");
+  assert.equal(synchronized.reqxmlServiceId, "esb.changed");
+
+  const cleared = syncMockRuleReqxmlMatch(rule({
+    match: "/reqxml",
+    reqxmlAction: "187",
+    reqxmlServiceId: "esb.demo",
+    requestParams: "USER_TOKEN=demo",
+  }));
+  assert.equal(cleared.reqxmlAction, undefined);
+  assert.equal(cleared.reqxmlServiceId, undefined);
 });
 
 test("creates a reusable mock rule from a request log response", () => {

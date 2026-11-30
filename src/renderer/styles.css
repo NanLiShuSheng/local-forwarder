@@ -2607,6 +2607,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .lf-mock-rule-copy { min-width: 0; display: grid; gap: 3px; }
 .lf-mock-rule-copy strong { overflow: hidden; color: var(--text-secondary); font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .lf-mock-rule.selected .lf-mock-rule-copy strong { color: var(--text-primary); }
+.lf-mock-rule-action { color: var(--info); font-family: var(--lf-mono); font-weight: 700; }
 .lf-mock-rule-copy code { overflow: hidden; color: var(--text-subtle); font: 11px var(--lf-mono); text-overflow: ellipsis; white-space: nowrap; }
 .lf-mock-rule-meta { display: flex; align-items: center; gap: 4px; padding-right: 3px; }
 .lf-mock-rule-meta b { color: var(--text-subtle); font: 600 11px var(--lf-mono); }
@@ -2647,7 +2648,6 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .lf-mock-section-label small { color: var(--text-subtle); font-size: 11px; }
 .lf-mock-section-label:not(:first-child) { margin-top: 17px; }
 .lf-mock-match-grid { display: grid; grid-template-columns: 106px minmax(0, 1fr) 108px; gap: 8px; }
-.lf-mock-submatch-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; margin-top: 8px; }
 .lf-mock-response-grid { display: grid; grid-template-columns: 88px 92px minmax(0, 1fr); gap: 8px; }
 .lf-mock-field { min-width: 0; display: grid; gap: 5px; }
 .lf-mock-field > span { color: var(--text-subtle); font-size: 11px; }
@@ -2748,7 +2748,6 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .lf-quick-mock-section-head h3 { margin: 0; color: var(--text-primary); font-size: 13px; font-weight: 650; }
 .lf-quick-mock-section-head span { color: var(--text-subtle); font-size: 11px; }
 .lf-quick-mock-line { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 8px; }
-.lf-quick-mock-reqxml-grid { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 8px; }
 .lf-quick-mock-response-summary { min-width: 0; align-self: end; height: 32px; display: flex; flex-direction: column; justify-content: center; gap: 2px; border: 1px solid var(--border-subtle); border-radius: 7px; padding: 0 9px; background: var(--panel-background); }
 .lf-quick-mock-response-summary span { color: var(--text-subtle); font-size: 11px; }
 .lf-quick-mock-response-summary strong { overflow: hidden; color: var(--text-secondary); font: 600 11px var(--lf-mono); text-overflow: ellipsis; white-space: nowrap; }

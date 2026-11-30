@@ -84,11 +84,14 @@ test("mock workspace renders an empty state and the complete rule editor", () =>
   assert.doesNotMatch(populated, /lf-mock-savebar|规则已启用|规则已停用|>停用<\/button>/);
 
   const reqxml = renderMockPage([reqxmlRule]);
-  assert.match(reqxml, /reqxml 按 action \/ serviceId 匹配/);
-  assert.match(reqxml, /<strong>187\/detail<\/strong>/);
+  assert.match(reqxml, /reqxml 从请求入参自动提取功能号和 serviceId/);
+  assert.match(reqxml, /<strong><span class="lf-mock-rule-action">187<\/span>\/detail<\/strong>/);
   assert.match(reqxml, /<code>POST \/reqxml<\/code>/);
-  assert.match(reqxml, /aria-label="reqxml action"[^>]*value="187"/);
-  assert.match(reqxml, /aria-label="reqxml serviceId"[^>]*value="esb\.customer\.detail"/);
+  assert.match(reqxml, /action=187/);
+  assert.match(reqxml, /serviceId=esb\.customer\.detail/);
+  assert.doesNotMatch(reqxml, /aria-label="reqxml action"/);
+  assert.doesNotMatch(reqxml, /aria-label="reqxml serviceId"/);
+  assert.doesNotMatch(reqxml, /lf-mock-submatch-grid/);
 });
 
 test("finds response body field values case-insensitively and cycles through every match", () => {
@@ -125,10 +128,19 @@ test("auto-formats compact JSON response bodies for editing while preserving non
 });
 
 test("mock rule list labels reqxml rules by action and the last serviceId segment", () => {
-  assert.deepEqual(mockRuleListLabel(reqxmlRule), { title: "187/detail", subtitle: "POST /reqxml" });
-  assert.deepEqual(mockRuleListLabel({ ...reqxmlRule, reqxmlAction: "49055", reqxmlServiceId: "esb.wwygt.zhcx.cxkhxx" }), { title: "49055/cxkhxx", subtitle: "POST /reqxml" });
-  assert.deepEqual(mockRuleListLabel({ ...reqxmlRule, reqxmlServiceId: undefined }), { title: "187", subtitle: "POST /reqxml" });
+  assert.deepEqual(mockRuleListLabel(reqxmlRule), { title: "187/detail", subtitle: "POST /reqxml", action: "187" });
+  assert.deepEqual(mockRuleListLabel({ ...reqxmlRule, reqxmlAction: "49055", reqxmlServiceId: "esb.wwygt.zhcx.cxkhxx" }), { title: "49055/cxkhxx", subtitle: "POST /reqxml", action: "49055" });
+  assert.deepEqual(mockRuleListLabel({ ...reqxmlRule, reqxmlServiceId: undefined }), { title: "187", subtitle: "POST /reqxml", action: "187" });
   assert.deepEqual(mockRuleListLabel(rule), { title: "登录成功", subtitle: "/api/login" });
+});
+
+test("mock rule list highlights the reqxml function number with a distinct color", async () => {
+  const [source, styles] = await Promise.all([
+    readFile("src/renderer/components/MockPage.tsx", "utf8"),
+    readFile("src/renderer/styles.css", "utf8"),
+  ]);
+  assert.match(source, /className="lf-mock-rule-action"/);
+  assert.match(styles, /\.lf-mock-rule-action\s*\{[^}]*color:\s*var\(--info\)/);
 });
 
 test("blank mock rules are disabled until explicitly enabled", () => {
@@ -265,7 +277,7 @@ test("quick mock dialog backfills request parameters and response for direct edi
   assert.match(markup, /保存并打开工作台/);
 });
 
-test("quick mock backfills reqxml action and serviceId for targeted matching", () => {
+test("quick mock extracts reqxml identity from request parameters for targeted matching", () => {
   const entry: LogEntry = {
     timestamp: new Date().toISOString(),
     level: "info",
@@ -287,7 +299,10 @@ test("quick mock backfills reqxml action and serviceId for targeted matching", (
     onClose: () => undefined,
     onSave: async () => true,
   }));
-  assert.match(markup, /reqxml 按 action \/ serviceId 精确匹配/);
-  assert.match(markup, /aria-label="reqxml action"[^>]*value="187"/);
-  assert.match(markup, /aria-label="reqxml serviceId"[^>]*value="esb\.customer\.detail"/);
+  assert.match(markup, /reqxml 从请求参数自动提取功能号和 serviceId/);
+  assert.match(markup, /action=187/);
+  assert.match(markup, /serviceId=esb\.customer\.detail/);
+  assert.doesNotMatch(markup, /aria-label="reqxml action"/);
+  assert.doesNotMatch(markup, /aria-label="reqxml serviceId"/);
+  assert.doesNotMatch(markup, /lf-quick-mock-reqxml-grid/);
 });
