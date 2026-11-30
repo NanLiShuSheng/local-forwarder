@@ -63,7 +63,7 @@ test("core feature events stay in the analytics whitelist", () => {
     "proxy_start", "proxy_stop", "proxy_start_all", "proxy_stop_all",
     "proxy_instance_create", "proxy_instance_duplicate", "proxy_instance_rename", "proxy_instance_delete", "proxy_instance_select",
     "request_send",
-    "mock_save", "mock_add", "mock_delete", "mock_toggle", "mock_move", "mock_test", "mock_clear", "mock_quick_create",
+    "mock_save", "mock_add", "mock_delete", "mock_toggle", "mock_move", "mock_test", "mock_clear", "mock_quick_create", "mock_copy",
     "cache_save", "cache_add", "cache_delete", "cache_clear", "cache_import", "cache_export",
     "build_encrypt", "build_decrypt", "build_cancel",
     "json_import", "json_format", "json_copy", "json_clear", "json_export_image",

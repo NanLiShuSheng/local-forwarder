@@ -27,6 +27,7 @@ test("every analytics event and route has a distinct Chinese label", () => {
 test("builds readable labels for page and feature events", () => {
   assert.equal(getUsageEventLabel({ name: "page_view", route: "build" }), "访问构建");
   assert.equal(getUsageEventLabel({ name: "mock_save", result: "success" }), "保存 Mock 规则");
+  assert.equal(getUsageEventLabel({ name: "mock_copy", result: "success" }), "复制 Mock 数据到环境");
   assert.equal(getUsageEventLabel({ name: "build_encrypt", result: "success" }), "执行加密");
   assert.equal(USAGE_RESULT_LABELS.success, "成功");
   assert.equal(USAGE_RESULT_LABELS.failure, "失败");
