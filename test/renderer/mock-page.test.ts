@@ -4,7 +4,7 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createDefaultConfig } from "../../src/core/config/model";
-import type { LogEntry, MockRule } from "../../src/shared/contracts";
+import type { CopyMockRulesResult, LogEntry, MockRule, ProxyInstanceSummary } from "../../src/shared/contracts";
 import { MockPage, createBlankMockRule, findMockBodyMatches, mockRuleListLabel, mockTestBodyForRule } from "../../src/renderer/components/MockPage";
 import { QuickMockDialog, createEmptyQuickMockDraft, createQuickMockDraft, getQuickMockDraftError } from "../../src/renderer/components/QuickMockDialog";
 import { ActivityPage } from "../../src/renderer/components/WorkspacePages";
@@ -13,6 +13,16 @@ import { workspaceGroups } from "../../src/renderer/workspace-navigation";
 import { formatMockBodyForEditing } from "../../src/shared/mock-rules";
 
 const stopped = { state: "stopped" as const, requestCount: 0, tcpConnections: 0 };
+const environment = (id: string, name: string, port: number): ProxyInstanceSummary => ({
+  id,
+  name,
+  selected: false,
+  bindHost: "127.0.0.1",
+  port,
+  target: "10.0.0.1:7779",
+  loginCacheCount: 0,
+  status: stopped,
+});
 const rule: MockRule = {
   id: "mock-login",
   name: "登录成功",
@@ -40,13 +50,16 @@ const reqxmlRule: MockRule = {
   body: "{\"customer\":\"mocked\"}",
 };
 
-function renderMockPage(mockRules: MockRule[] = [], logs: LogEntry[] = []): string {
+function renderMockPage(mockRules: MockRule[] = [], logs: LogEntry[] = [], targets: ProxyInstanceSummary[] = [environment("second", "测试环境", 18081)]): string {
   return renderToStaticMarkup(createElement(ToastProvider, null, createElement(MockPage, {
     config: { ...createDefaultConfig(), mockRules },
     status: stopped,
+    instanceId: "first",
     instanceName: "本地环境",
+    instances: [environment("first", "本地环境", 18080), ...targets],
     logs,
     onSaveConfig: async () => true,
+    onCopyMockRules: async (): Promise<CopyMockRulesResult> => ({ ok: true, copiedRuleCount: mockRules.length, copiedInstanceIds: ["second"] }),
     onTestMock: async () => ({ ok: true }),
     onFillJson: () => undefined,
     onNavigate: () => undefined,
@@ -61,10 +74,14 @@ test("mock workspace renders an empty state and the complete rule editor", () =>
   assert.match(empty, /从活动日志创建/);
   assert.match(empty, /新增 Mock/);
   assert.match(empty, /清空 Mock 数据/);
+  assert.match(empty, />复制到环境<\/button>/);
+  assert.match(empty, /title="当前没有可复制的 Mock 规则"[\s\S]*?>复制到环境<\/button>/);
   assert.doesNotMatch(empty, /新增 reqxml|新增规则/);
   assert.doesNotMatch(empty, /新增 Mock 数据/);
 
   const populated = renderMockPage([rule]);
+  assert.match(populated, />复制到环境<\/button>/);
+  assert.doesNotMatch(populated, /disabled=""[^>]*>复制到环境/);
   assert.match(populated, /登录成功/);
   assert.match(populated, /\/api\/login/);
   assert.match(populated, /规则测试/);
@@ -215,6 +232,26 @@ test("mock navigation and activity log actions are wired into the workspace", as
     onQuickMock: () => undefined,
   }));
   assert.match(activity, /快速 Mock/);
+});
+
+test("mock page saves dirty rules before copying and exposes the environment dialog", async () => {
+  const [appSource, mockSource, usageSource] = await Promise.all([
+    readFile("src/renderer/App.tsx", "utf8"),
+    readFile("src/renderer/components/MockPage.tsx", "utf8"),
+    readFile("test/renderer/usage-tracking.test.ts", "utf8"),
+  ]);
+
+  assert.match(appSource, /instanceId=\{selectedInstance\?\.id \?\? ""\}/);
+  assert.match(appSource, /instances=\{instances\}/);
+  assert.match(appSource, /onCopyMockRules=\{\(sourceInstanceId, targetInstanceIds\) => window\.forwarder\.copyMockRules\(sourceInstanceId, targetInstanceIds\)\}/);
+  assert.match(mockSource, /const copyRulesToEnvironments = async \(targetIds: string\[\]\): Promise<CopyMockRulesResult>/);
+  assert.match(mockSource, /if \(dirtyRef\.current && !await saveDraft\(\)\)/);
+  assert.match(mockSource, /onCopyMockRules\(instanceId, targetIds\)/);
+  assert.match(mockSource, /trackUsage\("mock_copy", "success"\)/);
+  assert.match(mockSource, /trackUsage\("mock_copy", "failure"\)/);
+  assert.match(mockSource, /trackUsage\("mock_copy", "canceled"\)/);
+  assert.match(mockSource, /<CopyMockDialog/);
+  assert.match(usageSource, /"mock_copy"/);
 });
 
 test("recent mock hits are clickable and navigate to a focused activity record", async () => {

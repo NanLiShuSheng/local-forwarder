@@ -694,7 +694,7 @@ function AppContent() {
           </PagePane>
 
           <PagePane active={route === "mock"}>
-            <MockPage key={selectedInstance?.id ?? "default"} config={config} status={selectedInstance?.status ?? status} instanceName={selectedInstance?.name ?? "当前环境"} logs={logs} focusRuleId={mockFocusRuleId} onFocusHandled={clearMockFocusRule} onSaveConfig={save} onTestMock={(request) => window.forwarder.testMock(request)} onFillJson={fillJsonPreview} onNavigate={navigate} onFocusLog={focusActivityLog} />
+            <MockPage key={selectedInstance?.id ?? "default"} config={config} status={selectedInstance?.status ?? status} instanceId={selectedInstance?.id ?? ""} instanceName={selectedInstance?.name ?? "当前环境"} instances={instances} logs={logs} focusRuleId={mockFocusRuleId} onFocusHandled={clearMockFocusRule} onSaveConfig={save} onCopyMockRules={(sourceInstanceId, targetInstanceIds) => window.forwarder.copyMockRules(sourceInstanceId, targetInstanceIds)} onTestMock={(request) => window.forwarder.testMock(request)} onFillJson={fillJsonPreview} onNavigate={navigate} onFocusLog={focusActivityLog} />
           </PagePane>
 
           <PagePane active={route === "debug"}>

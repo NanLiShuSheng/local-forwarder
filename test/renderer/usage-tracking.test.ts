@@ -94,7 +94,7 @@ test("page navigation and core page actions are instrumented", async () => {
   for (const event of ["proxy_start_all", "proxy_stop_all", "request_send", "update_check", "config_export", "logs_clear"]) {
     assert.match(app, new RegExp(`track\\(\\"${event}\\"`), `App missing ${event}`);
   }
-  for (const event of ["mock_save", "mock_add", "mock_delete", "mock_toggle", "mock_move", "mock_test", "mock_clear"]) {
+  for (const event of ["mock_save", "mock_add", "mock_delete", "mock_toggle", "mock_move", "mock_test", "mock_clear", "mock_copy"]) {
     assert.match(mockPage, new RegExp(`trackUsage\\(\\"${event}\\"`), `MockPage missing ${event}`);
   }
   for (const event of ["cache_save", "cache_add", "cache_delete", "cache_clear", "cache_import", "cache_export"]) {

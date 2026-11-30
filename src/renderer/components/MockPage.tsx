@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import type { AppConfig, LogEntry, MockRule, MockRuleMethod, MockTestRequest, MockTestResponse, RuntimeStatus } from "../../shared/contracts";
+import type { AppConfig, CopyMockRulesResult, LogEntry, MockRule, MockRuleMethod, MockTestRequest, MockTestResponse, ProxyInstanceSummary, RuntimeStatus } from "../../shared/contracts";
 import {
   MAX_MOCK_DELAY_MS,
   MAX_MOCK_REQUEST_PARAMS_BYTES,
@@ -20,6 +20,7 @@ import { mergePersistedMockRules } from "../mock-rule-sync";
 import { trackUsage } from "../usage-tracking";
 import type { WorkspaceRoute } from "../workspace-navigation";
 import { H5Select } from "./H5Select";
+import { CopyMockDialog } from "./CopyMockDialog";
 import { QuickMockDialog } from "./QuickMockDialog";
 import { useToast } from "./ToastProvider";
 import { WorkspaceIcon } from "./WorkspaceChrome";
@@ -28,11 +29,14 @@ import { WorkspacePageHeader } from "./WorkspacePages";
 interface MockPageProps {
   config: AppConfig;
   status: RuntimeStatus;
+  instanceId: string;
   instanceName: string;
+  instances: ProxyInstanceSummary[];
   logs: LogEntry[];
   focusRuleId?: string;
   onFocusHandled?: () => void;
   onSaveConfig: (config: AppConfig) => Promise<boolean>;
+  onCopyMockRules: (sourceInstanceId: string, targetInstanceIds: string[]) => Promise<CopyMockRulesResult>;
   onTestMock: (request: MockTestRequest) => Promise<MockTestResponse>;
   onFillJson: (text: string) => void;
   onNavigate: (route: WorkspaceRoute) => void;
@@ -180,7 +184,7 @@ function NumberInput({ value, min, max, label, suffix, onCommit }: { value: numb
   return <label className="lf-mock-field"><span>{label}</span><div className="lf-mock-number"><input aria-label={label} inputMode="numeric" value={text} onChange={(event) => setText(event.target.value)} onBlur={commit} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />{suffix !== undefined && <small>{suffix}</small>}</div></label>;
 }
 
-export function MockPage({ config, status, instanceName, logs, focusRuleId, onFocusHandled, onSaveConfig, onTestMock, onFillJson, onNavigate, onFocusLog }: MockPageProps) {
+export function MockPage({ config, status, instanceId, instanceName, instances, logs, focusRuleId, onFocusHandled, onSaveConfig, onCopyMockRules, onTestMock, onFillJson, onNavigate, onFocusLog }: MockPageProps) {
   const { notify, notifyError } = useToast();
   const persistedRules = useMemo(() => config.mockRules ?? [], [config.mockRules]);
   const persistedSignature = useMemo(() => rulesSignature(persistedRules), [persistedRules]);
@@ -190,6 +194,7 @@ export function MockPage({ config, status, instanceName, logs, focusRuleId, onFo
   const [query, setQuery] = useState("");
   const [saving, setSaving] = useState(false);
   const [newMockRule, setNewMockRule] = useState<MockRule>();
+  const [copyDialogOpen, setCopyDialogOpen] = useState(false);
   const [testPath, setTestPath] = useState(persistedRules[0]?.match ?? "/api/new");
   const [testMethod, setTestMethod] = useState<Exclude<MockRuleMethod, "*">>(persistedRules[0]?.method === "*" ? "GET" : persistedRules[0]?.method ?? "GET");
   const [testBody, setTestBody] = useState("");
@@ -227,6 +232,7 @@ export function MockPage({ config, status, instanceName, logs, focusRuleId, onFo
   const [bodyAutoFormatted, setBodyAutoFormatted] = useState(selected !== undefined && initialEditorBody !== selected.body);
   const bodySyncRef = useRef<{ id: string; body: string } | undefined>(selected === undefined ? undefined : { id: selected.id, body: selected.body });
   const activeCount = rules.filter((rule) => rule.enabled).length;
+  const otherInstances = useMemo(() => instances.filter((instance) => instance.id !== instanceId), [instanceId, instances]);
   const visibleRules = useMemo(() => {
     const normalized = query.trim().toLocaleLowerCase();
     if (normalized === "") return rules;
@@ -322,6 +328,31 @@ export function MockPage({ config, status, instanceName, logs, focusRuleId, onFo
     if (selected !== undefined) bodySyncRef.current = { id: selected.id, body: bodyDraft };
     setBodyAutoFormatted(false);
     return true;
+  };
+
+  const copyRulesToEnvironments = async (targetIds: string[]): Promise<CopyMockRulesResult> => {
+    if (dirtyRef.current && !await saveDraft()) {
+      trackUsage("mock_copy", "failure");
+      return { ok: false, error: "当前环境 Mock 规则保存失败，未执行复制。" };
+    }
+    try {
+      const result = await onCopyMockRules(instanceId, targetIds);
+      if (result.ok) {
+        trackUsage("mock_copy", "success");
+        notify({ kind: "success", message: `已复制 ${result.copiedRuleCount ?? rules.length} 条规则到 ${result.copiedInstanceIds?.length ?? targetIds.length} 个环境` });
+      } else {
+        trackUsage("mock_copy", "failure");
+      }
+      return result;
+    } catch (error) {
+      trackUsage("mock_copy", "failure");
+      return { ok: false, error: error instanceof Error ? error.message : "复制 Mock 数据失败" };
+    }
+  };
+
+  const closeCopyDialog = (copied = false) => {
+    if (!copied) trackUsage("mock_copy", "canceled");
+    setCopyDialogOpen(false);
   };
 
   const addMockRule = () => setNewMockRule(createBlankMockRule(newRuleId()));
@@ -509,7 +540,7 @@ export function MockPage({ config, status, instanceName, logs, focusRuleId, onFo
       title="Mock 数据"
       badge={<span className="lf-count-pill">{activeCount} 条启用</span>}
       description={`为当前环境 ${instanceName} 提供本地固定响应。规则按列表顺序匹配，命中后不再访问 TCP / 静态资源 / 上游服务。`}
-      actions={<><button className="lf-btn" type="button" onClick={() => onNavigate("activity")}><WorkspaceIcon name="activity" className="lf-icon lf-icon-sm" />从活动创建</button><button className="lf-btn danger" type="button" disabled={rules.length === 0 || saving} onClick={() => void clearMockRules()}>清空 Mock 数据</button><button className="lf-btn primary" type="button" onClick={() => void addMockRule()}><WorkspaceIcon name="mock" className="lf-icon lf-icon-sm" />新增 Mock</button></>}
+      actions={<><button className="lf-btn" type="button" onClick={() => onNavigate("activity")}><WorkspaceIcon name="activity" className="lf-icon lf-icon-sm" />从活动创建</button><button className="lf-btn" type="button" disabled={rules.length === 0 || otherInstances.length === 0 || saving} title={rules.length === 0 ? "当前没有可复制的 Mock 规则" : otherInstances.length === 0 ? "至少需要一个其他环境" : undefined} onClick={() => setCopyDialogOpen(true)}>复制到环境</button><button className="lf-btn danger" type="button" disabled={rules.length === 0 || saving} onClick={() => void clearMockRules()}>清空 Mock 数据</button><button className="lf-btn primary" type="button" onClick={() => void addMockRule()}><WorkspaceIcon name="mock" className="lf-icon lf-icon-sm" />新增 Mock</button></>}
     />
 
     <div className="lf-mock-layout">
@@ -605,6 +636,7 @@ export function MockPage({ config, status, instanceName, logs, focusRuleId, onFo
         <section className="lf-mock-tip"><span className="lf-mock-tip-icon"><WorkspaceIcon name="history" /></span><div><strong>从真实响应开始</strong><p>在活动日志中选择带应答的请求，点击“保存为 Mock”即可保留状态码和响应体。</p><button type="button" onClick={() => onNavigate("activity")}>打开活动日志 →</button></div></section>
       </aside>
     </div>
+    {copyDialogOpen && <CopyMockDialog sourceName={instanceName} ruleCount={rules.length} instances={otherInstances} onClose={closeCopyDialog} onCopy={copyRulesToEnvironments} />}
     {newMockRule !== undefined && <QuickMockDialog key={newMockRule.id} initialRule={newMockRule} onClose={() => setNewMockRule(undefined)} onSave={async (rule) => saveNewMockRule(rule)} />}
   </section>;
 }

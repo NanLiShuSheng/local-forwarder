@@ -2984,7 +2984,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .lf-copy-mock-copy { min-width: 0; display: grid; gap: 4px; }
 .lf-copy-mock-copy strong { overflow: hidden; color: var(--text-primary); font-size: 12.5px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .lf-copy-mock-copy code { overflow: hidden; color: var(--text-subtle); font: 11px var(--lf-mono); text-overflow: ellipsis; white-space: nowrap; }
-.lf-copy-mock-status { border-radius: 999px; padding: 3px 7px; color: var(--text-subtle); background: var(--panel-background); font-size: 10.5px; }
+.lf-copy-mock-status { border-radius: 999px; padding: 3px 7px; color: var(--text-subtle); background: var(--panel-background); font-size: 11px; }
 .lf-copy-mock-status.running { color: var(--accent-hover); background: var(--accent-soft); }
 .lf-copy-mock-status.starting,
 .lf-copy-mock-status.stopping { color: var(--warning); background: var(--lf-warning-soft); }
