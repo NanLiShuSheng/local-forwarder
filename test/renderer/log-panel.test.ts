@@ -4,6 +4,7 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { filterLogEntries, LogPanel, resolveLogTypeSelection } from "../../src/renderer/components/LogPanel";
+import { WorkspaceDock } from "../../src/renderer/components/WorkspaceChrome";
 import { LOG_TYPE_STORAGE_KEY } from "../../src/renderer/log-type-preference";
 import type { LogTypeStorage } from "../../src/renderer/log-type-preference";
 import type { LogEntry } from "../../src/shared/contracts";
@@ -458,6 +459,40 @@ test("App keeps the selected log while navigating to JSON preview", async () => 
   assert.match(appSource, /<WorkspaceDock logs=\{logs\} selected=\{selectedLog\} tab=\{dockTab\} onTabChange=\{setDockTab\} onSelectLog=\{setSelectedLog\}/);
   assert.match(appSource, /const inspectLog = \(entry: LogEntry\) => \{[\s\S]*?setSelectedLog\(entry\);[\s\S]*?setDockTab\("request"\);[\s\S]*?setDockOpen\(true\);/);
   assert.match(chromeSource, /onClick=\{\(\) => onSelectLog\(entry\)\}/);
+});
+
+test("workspace dock keeps a later log selected after the log list refreshes", () => {
+  const first: LogEntry = {
+    timestamp: "2026-11-30T06:00:00.000Z",
+    level: "info",
+    message: "POST /reqxml first",
+    requestPath: "/reqxml",
+    requestParams: "action=100",
+    responseData: "first-response",
+  };
+  const later: LogEntry = {
+    timestamp: "2026-11-30T06:00:01.000Z",
+    level: "info",
+    message: "POST /reqxml later",
+    requestPath: "/reqxml",
+    requestParams: "action=200",
+    responseData: "later-response",
+  };
+  const refreshedFirst = { ...first };
+
+  const markup = renderToStaticMarkup(createElement(WorkspaceDock, {
+    logs: [refreshedFirst, later],
+    selected: first,
+    tab: "request",
+    onTabChange: () => undefined,
+    onSelectLog: () => undefined,
+    onClear: () => undefined,
+    onClose: () => undefined,
+    onFillJson: () => undefined,
+  }));
+
+  assert.match(markup, /first-response/);
+  assert.doesNotMatch(markup, /later-response/);
 });
 
 test("log panel labels reqxml rows with the action number", async () => {

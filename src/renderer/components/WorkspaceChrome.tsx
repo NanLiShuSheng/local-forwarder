@@ -12,7 +12,7 @@ import {
 } from "../workspace-navigation";
 import { loginCacheCustomerSummary } from "../login-cache-data";
 import { formatShortcut, shortcutModifierLabel } from "../shortcut-labels";
-import { LogRowLabel } from "./LogPanel";
+import { isSameLogEntry, LogRowLabel } from "./LogPanel";
 import { orderProxyInstancesForDisplay } from "./ProxyInstanceSidebar";
 
 export type DockTab = "logs" | "cache" | "request";
@@ -257,7 +257,9 @@ export function WorkspaceDock({ logs, selected, tab, onTabChange, onSelectLog, o
   const cacheLogs = useMemo(() => recent.filter(isCacheLog), [recent]);
   const requestLogs = useMemo(() => recent.filter((entry) => entry.requestPath !== undefined || entry.requestParams !== undefined || entry.responseData !== undefined), [recent]);
   const rows = tab === "cache" ? cacheLogs : tab === "request" ? requestLogs : recent;
-  const selectedInView = selected !== undefined && rows.includes(selected) ? selected : rows[0];
+  const selectedInView = selected === undefined
+    ? rows[0]
+    : rows.find((entry) => isSameLogEntry(entry, selected)) ?? rows[0];
 
   return <section className="lf-dock" aria-label="日志控制台">
     <div className="lf-dock-head">

@@ -63,7 +63,7 @@ function ParsedRequestDetails({ raw }: { raw: string }) {
   </div>;
 }
 
-function isSameLogEntry(entry: LogEntry, selected?: LogEntry): boolean {
+export function isSameLogEntry(entry: LogEntry, selected?: LogEntry): boolean {
   return selected !== undefined && (
     entry === selected || (
       entry.timestamp === selected.timestamp &&
