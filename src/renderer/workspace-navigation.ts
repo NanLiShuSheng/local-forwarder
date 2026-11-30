@@ -1,29 +1,16 @@
 import { formatShortcut } from "./shortcut-labels";
+import type { UsageRoute } from "../shared/usage-events";
 
 export type WorkspaceGroupKey = "run" | "data" | "build" | "tools" | "settings";
 
-export type WorkspaceRoute =
-  | "workbench"
-  | "activity"
-  | "debug"
-  | "session"
-  | "kv"
-  | "files"
-  | "variables"
-  | "build"
-  | "jobs"
-  | "json"
-  | "logs"
-  | "string"
-  | "appearance"
-  | "update"
-  | "advanced";
+export type WorkspaceRoute = UsageRoute;
 
 export type WorkspaceIconName =
   | "workbench"
   | "environment"
   | "activity"
   | "debug"
+  | "mock"
   | "history"
   | "session"
   | "kv"
@@ -32,6 +19,7 @@ export type WorkspaceIconName =
   | "package"
   | "jobs"
   | "json"
+  | "compare"
   | "string"
   | "appearance"
   | "update"
@@ -60,6 +48,7 @@ export const workspaceIconPaths: Record<WorkspaceIconName, string[]> = {
   environment: ["M4 4h16v6H4z", "M4 14h16v6H4z", "M8 7h.01", "M8 17h.01"],
   activity: ["M3 12h4l2-6 4 12 2-6h6"],
   debug: ["M5 19 19 5", "M9 5h10v10"],
+  mock: ["M7 4H4v16h3", "M17 4h3v16h-3", "m8 12 2.5 2.5L16 9"],
   history: ["M12 4a8 8 0 1 1-8 8", "M12 7v5l3 2", "M4 5v7h7"],
   session: ["M8 15a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z", "m11 12 8-8", "M16 7l2 2", "M14 9l2 2"],
   kv: ["M9 4c-2 0-3 1-3 3v2c0 2-1 3-2 3 1 0 2 1 2 3v2c0 2 1 3 3 3", "M15 4c2 0 3 1 3 3v2c0 2 1 3 2 3-1 0-2 1-2 3v2c0 2-1 3-3 3"],
@@ -68,6 +57,7 @@ export const workspaceIconPaths: Record<WorkspaceIconName, string[]> = {
   package: ["m12 3 8 4.5v9L12 21 4 16.5v-9z", "m4 7.5 8 4.5 8-4.5", "M12 12v9"],
   jobs: ["M8 6h13", "M8 12h13", "M8 18h13", "M4 6h.01", "M4 12h.01", "M4 18h.01"],
   json: ["M9 4c-2 0-3 1-3 3v2c0 2-1 3-2 3 1 0 2 1 2 3v2c0 2 1 3 3 3", "M15 4c2 0 3 1 3 3v2c0 2 1 3 2 3-1 0-2 1-2 3v2c0 2-1 3-3 3"],
+  compare: ["M4 5h7v14H4z", "M13 5h7v14h-7z", "M7 9h1", "M16 9h1", "M10 12h4"],
   string: ["M4 17 8 7l4 10", "M5.5 13h5", "M15 17V7", "M15 7h3a2.5 2.5 0 0 1 0 5h-3", "M15 12h3.5a2.5 2.5 0 0 1 0 5H15"],
   appearance: ["M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z", "M12 2v2", "M12 20v2", "M4.9 4.9l1.4 1.4", "M17.7 17.7l1.4 1.4", "M2 12h2", "M20 12h2", "M4.9 19.1l1.4-1.4", "M17.7 6.3l1.4-1.4"],
   update: ["M12 3v12", "m7 10 5 5 5-5", "M5 20h14"],
@@ -125,15 +115,17 @@ export const workspaceGroups: Record<WorkspaceGroupKey, WorkspaceGroup> = {
       { route: "workbench", label: "工作台", icon: "workbench" },
       { route: "debug", label: "请求调试", icon: "debug" },
       { route: "activity", label: "活动", icon: "activity" },
+      { route: "json", label: "JSON 可视化", icon: "json" },
+      { route: "mock", label: "Mock 数据", icon: "mock" },
     ],
     noteTitle: "当前环境",
     note: "当前环境的监听地址、请求量和最近事件会同步刷新。",
   },
   data: {
     key: "data",
-    label: "数据",
-    title: "数据",
-    subtitle: "当前环境与工作区数据",
+    label: "缓存",
+    title: "缓存",
+    subtitle: "当前环境与工作区缓存",
     eyebrow: "Data",
     section: "浏览",
     icon: "database",
@@ -141,10 +133,10 @@ export const workspaceGroups: Record<WorkspaceGroupKey, WorkspaceGroup> = {
       { route: "session", label: "登录缓存", icon: "session" },
       { route: "kv", label: "本地缓存", icon: "kv" },
       { route: "files", label: "文件缓存", icon: "files" },
-      { route: "variables", label: "本地变量", icon: "variables" },
+      { route: "variables", label: "原生缓存", icon: "variables" },
     ],
     noteTitle: "作用域",
-    note: "登录缓存、本地缓存和文件缓存属于当前环境；本地变量全局共享。",
+    note: "登录缓存、本地缓存和文件缓存属于当前环境；原生缓存全局共享。",
   },
   build: {
     key: "build",
@@ -165,17 +157,16 @@ export const workspaceGroups: Record<WorkspaceGroupKey, WorkspaceGroup> = {
     key: "tools",
     label: "工具",
     title: "工具",
-    subtitle: "轻量处理、格式转换与日志",
+    subtitle: "轻量处理与格式转换",
     eyebrow: "Tools",
     section: "工具",
     icon: "tools",
     items: [
-      { route: "logs", label: "日志", icon: "activity" },
-      { route: "json", label: "JSON 可视化", icon: "json" },
+      { route: "compare", label: "响应对比", icon: "compare" },
       { route: "string", label: "字符串处理", icon: "string" },
     ],
     noteTitle: "就地打开",
-    note: `按 ${formatShortcut("4")} 快速打开日志；应答和日志里的 JSON 可以直接进入工具页。`,
+    note: `按 ${formatShortcut("4")} 快速打开响应对比；工具输入会在切换页面后保留。`,
   },
   settings: {
     key: "settings",
@@ -201,14 +192,15 @@ export const workspaceRouteMeta: Record<WorkspaceRoute, { group: WorkspaceGroupK
   workbench: { group: "run" },
   activity: { group: "run" },
   debug: { group: "run" },
+  json: { group: "run" },
+  mock: { group: "run" },
   session: { group: "data" },
   kv: { group: "data" },
   files: { group: "data" },
   variables: { group: "data" },
   build: { group: "build" },
   jobs: { group: "build" },
-  json: { group: "tools" },
-  logs: { group: "tools" },
+  compare: { group: "tools" },
   string: { group: "tools" },
   appearance: { group: "settings" },
   update: { group: "settings" },

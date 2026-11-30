@@ -489,7 +489,8 @@ test("the platform shortcut toggles and persists the resolved appearance", async
     readFile("src/renderer/components/WorkspacePages.tsx", "utf8"),
   ]);
 
-  assert.match(appSource, /event\.key\.toLocaleLowerCase\(\) === "l"[\s\S]*?setMode\(theme === "dark" \? "light" : "dark"\)/);
+  assert.match(appSource, /const changeThemeMode = \(nextMode: ThemeMode\) => \{[\s\S]*?setMode\(nextMode\);[\s\S]*?usageTracker\.track\("theme_change", "success"\)/);
+  assert.match(appSource, /event\.key\.toLocaleLowerCase\(\) === "l"[\s\S]*?changeThemeMode\(theme === "dark" \? "light" : "dark"\)/);
   assert.match(appSource, /shortcut: formatShortcut\("L"\)/);
   assert.match(chromeSource, /formatShortcut\("L"\)/);
   assert.match(pagesSource, /<span>切换外观<\/span><kbd>\{formatShortcut\("L"\)\}<\/kbd>/);

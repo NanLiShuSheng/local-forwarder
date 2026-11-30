@@ -33,15 +33,16 @@ test("exposes the string tool inside the tools workspace without repeating its t
     readFile("src/renderer/App.tsx", "utf8"),
     readFile("src/renderer/components/StringToolPage.tsx", "utf8"),
   ]);
-  assert.deepEqual(workspaceGroups.tools.items.map((item) => item.route), ["logs", "json", "string"]);
-  assert.deepEqual(workspaceGroups.tools.items.map((item) => item.label), ["日志", "JSON 可视化", "字符串处理"]);
+  assert.deepEqual(workspaceGroups.tools.items.map((item) => item.route), ["compare", "string"]);
+  assert.deepEqual(workspaceGroups.tools.items.map((item) => item.label), ["响应对比", "字符串处理"]);
   assert.match(appSource, /workspaceGroups\.tools\.items\.map/);
   assert.match(appSource, /<KeepAlivePane active=\{route === "string"\}><StringToolPage config=\{config\} \/><\/KeepAlivePane>/);
   assert.match(pageSource, /string-tool-panel/);
   assert.doesNotMatch(pageSource, /<h2>字符串工具<\/h2>/);
   assert.match(pageSource, /复制结果/);
   assert.match(pageSource, /className="secondary-button" onClick=\{\(\) => void clear\(\)\}>清空/);
-  assert.match(pageSource, /<select className="select-control" value=\{draft\.operation\}/);
+  assert.match(pageSource, /<H5Select className="h5-select-wide" ariaLabel="处理操作" value=\{draft\.operation\}/);
+  assert.doesNotMatch(pageSource, /<select/);
   assert.doesNotMatch(pageSource, /onBlur/);
 });
 

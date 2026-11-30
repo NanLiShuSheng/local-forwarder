@@ -47,7 +47,23 @@ function normalizeBuildTask(value: unknown): BuildTask | undefined {
 }
 
 function latestBuildTasks(tasks: BuildTask[]): BuildTask[] {
-  return [...tasks].sort((left, right) => right.startedAt - left.startedAt).slice(0, BUILD_TASK_HISTORY_LIMIT);
+  const seenDirectoryPairs = new Set<string>();
+  return [...tasks]
+    .sort((left, right) => right.startedAt - left.startedAt)
+    .filter((task) => {
+      const directoryPair = JSON.stringify([task.inputDir, task.outputDir]);
+      if (seenDirectoryPairs.has(directoryPair)) return false;
+      seenDirectoryPairs.add(directoryPair);
+      return true;
+    })
+    .slice(0, BUILD_TASK_HISTORY_LIMIT);
+}
+
+export function upsertBuildTask(tasks: BuildTask[], task: BuildTask): BuildTask[] {
+  return latestBuildTasks([
+    task,
+    ...tasks.filter((existing) => existing.id !== task.id && (existing.inputDir !== task.inputDir || existing.outputDir !== task.outputDir)),
+  ]);
 }
 
 export function getBuildTaskHistoryStorage(): BuildTaskHistoryStorage | undefined {

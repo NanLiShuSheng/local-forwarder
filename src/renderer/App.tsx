@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createDefaultForwardingTargets, DEFAULT_REQUEST_HOST, DEFAULT_REQUEST_PARAMS_TEXT, DEFAULT_REQUEST_PORT } from "../shared/config-defaults";
-import type { AppConfig, LogEntry, ManualRequestConfig, ManualRequestResponse, ProxyInstanceSummary, RuntimeStatus, UpdateState } from "../shared/contracts";
+import type { AppConfig, LogEntry, ManualRequestConfig, ManualRequestResponse, MockRule, ProxyInstanceSummary, RuntimeStatus, UpdateState } from "../shared/contracts";
 import { responseTextToJsonPreview } from "../shared/json-preview";
 import { AppearancePage } from "./components/AppearancePage";
 import { BuildPage } from "./components/BuildPage";
-import { BUILD_TASK_HISTORY_LIMIT, getBuildTaskHistoryStorage, readBuildTaskHistory, writeBuildTaskHistory } from "./build-task-history";
+import { getBuildTaskHistoryStorage, readBuildTaskHistory, upsertBuildTask, writeBuildTaskHistory } from "./build-task-history";
 import { DataBrowserPage } from "./components/DataBrowserPage";
 import { JsonPreviewPage } from "./components/JsonPreviewPage";
-import { LogPanel } from "./components/LogPanel";
+import { MockPage } from "./components/MockPage";
+import { QuickMockDialog } from "./components/QuickMockDialog";
 import { RequestHistoryMenu } from "./components/RequestHistoryMenu";
 import { RequestPage } from "./components/RequestPage";
+import { ResponseComparePage } from "./components/ResponseComparePage";
 import { StringToolPage } from "./components/StringToolPage";
 import { ToastProvider, useToast } from "./components/ToastProvider";
 import { UpdateCancelDialog } from "./components/UpdateCancelDialog";
@@ -21,12 +23,14 @@ import { getRequestHistoryStorage, readRequestHistory, rememberRequestHistory, w
 import { getUpdateDismissalStorage, readDismissedUpdateVersion, writeDismissedUpdateVersion } from "./update-dismissal";
 import { createManualCheckTracker, createUpdateStateSynchronizer, resolveManualCheckResult } from "./update-state";
 import { useTheme } from "./useTheme";
+import type { ThemeMode } from "./theme";
+import { createUsageTracker } from "./usage-tracking";
 import { workspaceGroups, workspaceRouteMeta, type WorkspaceGroupKey, type WorkspaceRoute } from "./workspace-navigation";
 import { formatShortcut, isShortcutModifierPressed } from "./shortcut-labels";
 
 const initialStatus: RuntimeStatus = { state: "stopped", requestCount: 0, tcpConnections: 0 };
 const initialUpdateState: UpdateState = { state: "idle", currentVersion: "" };
-const initialConfig: AppConfig = { server: { bindHost: "127.0.0.1", port: 8080, timeoutMs: 30000, loggingEnabled: true }, httpRules: [], tcpTargets: createDefaultForwardingTargets(), localValues: {}, mapValues: {}, accounts: {}, cache: { rootDir: "", downloadTarget: "", decryptEnabled: false, autoDownload: false }, request: { host: DEFAULT_REQUEST_HOST, port: DEFAULT_REQUEST_PORT, paramsText: DEFAULT_REQUEST_PARAMS_TEXT }, stringTool: { inputText: "", outputText: "", operation: "replace", findText: "", replaceText: "" } };
+const initialConfig: AppConfig = { server: { bindHost: "127.0.0.1", port: 8080, timeoutMs: 30000, loggingEnabled: true }, httpRules: [], mockRules: [], tcpTargets: createDefaultForwardingTargets(), localValues: {}, mapValues: {}, accounts: {}, cache: { rootDir: "", downloadTarget: "", decryptEnabled: false, autoDownload: false }, request: { host: DEFAULT_REQUEST_HOST, port: DEFAULT_REQUEST_PORT, paramsText: DEFAULT_REQUEST_PARAMS_TEXT }, stringTool: { inputText: "", outputText: "", operation: "replace", findText: "", replaceText: "" } };
 const workspaceShortcutGroups: Record<string, WorkspaceGroupKey> = { "1": "run", "2": "data", "3": "build", "4": "tools", "5": "settings" };
 const workspaceGroupShortcuts = Object.fromEntries(Object.entries(workspaceShortcutGroups).map(([key, group]) => [group, formatShortcut(key)])) as Partial<Record<WorkspaceGroupKey, string>>;
 
@@ -54,6 +58,10 @@ function KeepAlivePane({ active, children }: { active: boolean; children: ReactN
   useEffect(() => { if (active) setHasOpened(true); }, [active]);
   if (!hasOpened && !active) return null;
   return <div className="lf-keep-alive" hidden={!active}>{children}</div>;
+}
+
+function ToolsTabBar({ activeRoute, onNavigate }: { activeRoute: WorkspaceRoute; onNavigate: (route: WorkspaceRoute) => void }) {
+  return <div className="lf-tab-bar" role="tablist" aria-label="工具类别">{workspaceGroups.tools.items.map((item) => <button className={activeRoute === item.route ? "active" : ""} type="button" role="tab" aria-selected={activeRoute === item.route} key={item.route} onClick={() => onNavigate(item.route)}><WorkspaceIcon name={item.icon} className="lf-icon lf-icon-sm" />{item.label}</button>)}</div>;
 }
 
 interface LoginSuccessNotice {
@@ -86,6 +94,9 @@ function AppContent() {
   const { mode, theme, setMode } = useTheme();
   const { notify, notifyError } = useToast();
   const [route, setRoute] = useState<WorkspaceRoute>("workbench");
+  const usageTrackerRef = useRef<ReturnType<typeof createUsageTracker> | undefined>(undefined);
+  if (usageTrackerRef.current === undefined) usageTrackerRef.current = createUsageTracker();
+  const usageTracker = usageTrackerRef.current;
   const [status, setStatus] = useState(initialStatus);
   const [instances, setInstances] = useState<ProxyInstanceSummary[]>([]);
   const [config, setConfig] = useState(initialConfig);
@@ -95,6 +106,7 @@ function AppContent() {
   const [loginSuccessNotice, setLoginSuccessNotice] = useState<LoginSuccessNotice>();
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [selectedLog, setSelectedLog] = useState<LogEntry>();
+  const [activityFocus, setActivityFocus] = useState<{ entry: LogEntry; nonce: number }>();
   const [dockOpen, setDockOpen] = useState(false);
   const [dockTab, setDockTab] = useState<DockTab>("logs");
   const [commandOpen, setCommandOpen] = useState(false);
@@ -103,6 +115,8 @@ function AppContent() {
   const [buildBackfillTask, setBuildBackfillTask] = useState<BuildTask>();
   const [bulkRuntimeAction, setBulkRuntimeAction] = useState<"start" | "stop">();
   const [jsonPrefill, setJsonPrefill] = useState<string>();
+  const [mockFocusRuleId, setMockFocusRuleId] = useState<string>();
+  const [quickMockEntry, setQuickMockEntry] = useState<LogEntry>();
   const [appVersion, setAppVersion] = useState("");
   const [updateState, setUpdateState] = useState<UpdateState>(initialUpdateState);
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | undefined>(() => readDismissedUpdateVersion(getUpdateDismissalStorage()));
@@ -131,9 +145,22 @@ function AppContent() {
     window.requestAnimationFrame(() => document.querySelector<HTMLElement>(".lf-main")?.scrollTo({ top: 0, behavior: "smooth" }));
   }, []);
 
+  useEffect(() => {
+    usageTracker.pageView(route);
+  }, [route, usageTracker]);
+
+  const changeThemeMode = (nextMode: ThemeMode) => {
+    setMode(nextMode);
+    usageTracker.track("theme_change", "success");
+  };
+
   const backfillBuildTask = useCallback((task: BuildTask) => {
     setBuildBackfillTask(task);
     navigate("build");
+  }, [navigate]);
+  const focusActivityLog = useCallback((entry: LogEntry) => {
+    setActivityFocus((current) => ({ entry, nonce: (current?.nonce ?? 0) + 1 }));
+    navigate("activity");
   }, [navigate]);
   const clearBuildBackfillTask = useCallback(() => setBuildBackfillTask(undefined), []);
 
@@ -165,7 +192,7 @@ function AppContent() {
       }
       if (command && event.key.toLocaleLowerCase() === "l") {
         event.preventDefault();
-        setMode(theme === "dark" ? "light" : "dark");
+        changeThemeMode(theme === "dark" ? "light" : "dark");
         return;
       }
       if (command && /^[1-5]$/.test(event.key)) {
@@ -243,6 +270,7 @@ function AppContent() {
       if (!manualCheckTracker.isCurrent(requestId)) return;
       if (!result.ok) {
         manualCheckTracker.complete(requestId);
+        usageTracker.track("update_check", "failure");
         notifyError(result.error ?? "检查更新失败", "检查更新失败");
         return;
       }
@@ -252,13 +280,16 @@ function AppContent() {
       const effectiveState = updateStateSynchronizer.getState();
       if (effectiveState.state === "error") {
         manualCheckTracker.complete(requestId);
+        usageTracker.track("update_check", "failure");
         notifyError(effectiveState.error ?? "检查更新失败", "检查更新失败");
         return;
       }
+      usageTracker.track("update_check", "success");
       if (!manualCheckTracker.canResolve(requestId, updateStateSynchronizer.getRevision(), effectiveState.state, true)) return;
       const resolution = resolveManualCheckResult(manualCheckTracker.hasPending(), effectiveState.state);
       if (!resolution.pending && manualCheckTracker.complete(requestId) && resolution.notifyLatest) notify({ kind: "success", message: "当前已是最新版本" });
     } catch (cause) {
+      usageTracker.track("update_check", "failure");
       if (manualCheckTracker.complete(requestId)) notifyError(cause, "检查更新失败");
     }
   };
@@ -266,8 +297,10 @@ function AppContent() {
   const downloadUpdate = async () => {
     try {
       const result = await window.forwarder.downloadUpdate();
+      usageTracker.track("update_download", result.ok ? "success" : "failure");
       if (!result.ok) notifyError(result.error ?? "下载更新失败", "下载更新失败");
     } catch (cause) {
+      usageTracker.track("update_download", "failure");
       notifyError(cause, "下载更新失败");
     }
   };
@@ -275,9 +308,11 @@ function AppContent() {
   const installUpdate = async () => {
     try {
       const result = await window.forwarder.installUpdate();
+      usageTracker.track("update_install", result.ok ? "success" : "failure");
       if (!result.ok) notifyError(result.error ?? "安装更新失败", "安装更新失败");
       else if (updateState.installMode === "manual") notify({ kind: "success", message: "安装包已打开，请手动完成更新" });
     } catch (cause) {
+      usageTracker.track("update_install", "failure");
       notifyError(cause, "安装更新失败");
     }
   };
@@ -308,13 +343,16 @@ function AppContent() {
     try {
       const result = await window.forwarder.cancelUpdate();
       if (!result.ok) {
+        usageTracker.track("update_cancel", "failure");
         notifyError(result.error ?? "停止更新失败", "停止更新失败");
         return;
       }
+      usageTracker.track("update_cancel", "success");
       setHiddenDownloadVersion(undefined);
       setUpdateDismissPrompt(false);
       notify({ kind: "success", message: "已停止下载更新" });
     } catch (cause) {
+      usageTracker.track("update_cancel", "failure");
       notifyError(cause, "停止更新失败");
     } finally {
       setUpdateCancelBusy(false);
@@ -387,36 +425,44 @@ function AppContent() {
   const selectProxyInstance = async (id: string) => {
     const result = await window.forwarder.selectProxyInstance(id);
     if (!result.ok) {
+      usageTracker.track("proxy_instance_select", "failure");
       notifyError(result.error ?? "代理实例切换失败", "代理实例切换失败");
       return;
     }
+    usageTracker.track("proxy_instance_select", "success");
     await refresh();
   };
 
   const createProxyInstance = async () => {
     const result = await window.forwarder.createProxyInstance();
     if (!result.ok) {
+      usageTracker.track("proxy_instance_create", "failure");
       notifyError(result.error ?? "新增代理实例失败", "新增代理实例失败");
       return;
     }
+    usageTracker.track("proxy_instance_create", "success");
     await refresh();
   };
 
   const duplicateProxyInstance = async () => {
     const result = await window.forwarder.duplicateProxyInstance();
     if (!result.ok) {
+      usageTracker.track("proxy_instance_duplicate", "failure");
       notifyError(result.error ?? "复制代理实例失败", "复制代理实例失败");
       return;
     }
+    usageTracker.track("proxy_instance_duplicate", "success");
     await refresh();
   };
 
   const renameProxyInstance = async (id: string, name: string): Promise<boolean> => {
     const result = await window.forwarder.renameProxyInstance(id, name);
     if (!result.ok) {
+      usageTracker.track("proxy_instance_rename", "failure");
       notifyError(result.error ?? "代理名称保存失败", "代理名称保存失败");
       return false;
     }
+    usageTracker.track("proxy_instance_rename", "success");
     setInstances(await window.forwarder.listProxyInstances());
     return true;
   };
@@ -424,20 +470,25 @@ function AppContent() {
   const deleteProxyInstance = async (id: string): Promise<boolean> => {
     const result = await window.forwarder.deleteProxyInstance(id);
     if (!result.ok) {
+      usageTracker.track("proxy_instance_delete", "failure");
       notifyError(result.error ?? "删除代理实例失败", "删除代理实例失败");
       return false;
     }
+    usageTracker.track("proxy_instance_delete", "success");
     await refresh();
     return true;
   };
 
   const toggleProxyInstance = async (instance: ProxyInstanceSummary) => {
     if (instance.status.state === "starting" || instance.status.state === "stopping") return;
+    const eventName = instance.status.state === "running" ? "proxy_stop" : "proxy_start";
     try {
       if (instance.status.state === "running") await window.forwarder.stop(instance.id);
       else await window.forwarder.start(instance.id);
+      usageTracker.track(eventName, "success");
       await refresh();
     } catch (cause) {
+      usageTracker.track(eventName, "failure");
       notifyError(cause, "代理状态切换失败");
       await refresh();
     }
@@ -447,7 +498,12 @@ function AppContent() {
     setBulkRuntimeAction("start");
     try {
       const result = await window.forwarder.startAll();
+      usageTracker.track("proxy_start_all", result.ok ? "success" : "failure");
       if (!result.ok) notifyError(result.error ?? "一键开启失败", "一键开启失败");
+      await refresh();
+    } catch (cause) {
+      usageTracker.track("proxy_start_all", "failure");
+      notifyError(cause, "一键开启失败");
       await refresh();
     } finally {
       setBulkRuntimeAction(undefined);
@@ -458,7 +514,12 @@ function AppContent() {
     setBulkRuntimeAction("stop");
     try {
       const result = await window.forwarder.stopAll();
+      usageTracker.track("proxy_stop_all", result.ok ? "success" : "failure");
       if (!result.ok) notifyError(result.error ?? "一键关闭失败", "一键关闭失败");
+      await refresh();
+    } catch (cause) {
+      usageTracker.track("proxy_stop_all", "failure");
+      notifyError(cause, "一键关闭失败");
       await refresh();
     } finally {
       setBulkRuntimeAction(undefined);
@@ -469,13 +530,16 @@ function AppContent() {
     try {
       const result = await window.forwarder.clearLogs();
       if (!result.ok) {
+        usageTracker.track("logs_clear", "failure");
         notifyError(result.error ?? "日志清空失败", "日志清空失败");
         return false;
       }
+      usageTracker.track("logs_clear", "success");
       logReaderRef.current?.invalidate();
       setLogs([]);
       return true;
     } catch (cause) {
+      usageTracker.track("logs_clear", "failure");
       notifyError(cause, "日志清空失败");
       return false;
     }
@@ -487,9 +551,31 @@ function AppContent() {
     navigate("json");
   };
 
+  const saveQuickMock = async (rule: MockRule, openWorkspace: boolean): Promise<boolean> => {
+    const saved = await save({ ...config, mockRules: [rule, ...(config.mockRules ?? [])] });
+    usageTracker.track("mock_quick_create", saved ? "success" : "failure");
+    if (!saved) return false;
+    setQuickMockEntry(undefined);
+    notify({ kind: "success", message: `已保存 Mock：${rule.name}` });
+    if (openWorkspace) {
+      setMockFocusRuleId(rule.id);
+      navigate("mock");
+    }
+    return true;
+  };
+
+  const clearMockFocusRule = useCallback(() => setMockFocusRuleId(undefined), []);
+
   const sendRequest = async (request: ManualRequestConfig): Promise<ManualRequestResponse> => {
     setRequestHistory((current) => rememberRequestHistory(current, request));
-    const result = await window.forwarder.sendRequest(request);
+    let result: ManualRequestResponse;
+    try {
+      result = await window.forwarder.sendRequest(request);
+    } catch (cause) {
+      usageTracker.track("request_send", "failure");
+      throw cause;
+    }
+    usageTracker.track("request_send", result.ok ? "success" : "failure");
     if (!result.ok) notifyError(result.error ?? "请求失败", "请求失败");
     else {
       await refresh();
@@ -530,9 +616,9 @@ function AppContent() {
   const dataTab = route === "session" || route === "kv" || route === "files" || route === "variables" ? route : "session";
   const badges = useMemo<Partial<Record<WorkspaceRoute, number>>>(() => ({
     activity: logs.length,
-    logs: logs.length,
+    mock: config.mockRules?.filter((rule) => rule.enabled).length ?? 0,
     session: Object.keys(loginCache).length,
-  }), [instances.length, loginCache, logs.length]);
+  }), [config.mockRules, instances.length, loginCache, logs.length]);
   const inspectLog = (entry: LogEntry) => {
     setSelectedLog(entry);
     setDockTab("request");
@@ -546,6 +632,7 @@ function AppContent() {
     anchor.download = `local-forwarder-config-${new Date().toISOString().slice(0, 10)}.json`;
     anchor.click();
     URL.revokeObjectURL(url);
+    usageTracker.track("config_export", "success");
     notify({ kind: "success", message: "配置已导出" });
   };
   const commands: WorkspaceCommand[] = [
@@ -568,9 +655,9 @@ function AppContent() {
     { id: "stop-all", label: "停止全部环境", detail: "停止当前所有运行中的代理实例", group: "操作", run: () => { void stopAll(); } },
     { id: "toggle-dock", label: "切换日志控制台", detail: "显示或收起底部日志、缓存与请求详情", group: "操作", shortcut: formatShortcut("J"), run: () => setDockOpen((current) => !current) },
     { id: "check-update", label: "检查更新", detail: "立即查询是否有可用版本", group: "设置", run: () => { void checkForUpdates(); } },
-    { id: "toggle-theme", label: theme === "dark" ? "切换到浅色外观" : "切换到深色外观", detail: "立即切换工作台配色", group: "设置", shortcut: formatShortcut("L"), run: () => setMode(theme === "dark" ? "light" : "dark") },
+    { id: "toggle-theme", label: theme === "dark" ? "切换到浅色外观" : "切换到深色外观", detail: "立即切换工作台配色", group: "设置", shortcut: formatShortcut("L"), run: () => changeThemeMode(theme === "dark" ? "light" : "dark") },
   ];
-  const createBuildTask = (task: BuildTask) => setBuildTasks((current) => [task, ...current].slice(0, BUILD_TASK_HISTORY_LIMIT));
+  const createBuildTask = (task: BuildTask) => setBuildTasks((current) => upsertBuildTask(current, task));
   const updateBuildTask = (id: string, patch: Partial<BuildTask>) => setBuildTasks((current) => current.map((task) => task.id === id ? { ...task, ...patch } : task));
 
   return <main className="app-shell lf-app" data-theme={theme}>
@@ -590,7 +677,7 @@ function AppContent() {
       onDuplicateCurrent={() => { void duplicateProxyInstance(); }}
       onOpenCommand={() => setCommandOpen(true)}
       onCheckForUpdates={() => { void checkForUpdates(); }}
-      onToggleTheme={() => setMode(theme === "dark" ? "light" : "dark")}
+      onToggleTheme={() => changeThemeMode(theme === "dark" ? "light" : "dark")}
       onOpenAccount={() => navigate("session")}
     />
     <div className="lf-shell-body">
@@ -603,7 +690,11 @@ function AppContent() {
           </PagePane>
 
           <PagePane active={route === "activity"}>
-            <ActivityPage logs={logs} instanceName={selectedInstance?.name ?? "当前环境"} onClear={clearLogs} onInspect={inspectLog} onFillJson={fillJsonPreview} />
+            <ActivityPage logs={logs} onClear={clearLogs} onInspect={inspectLog} onFillJson={fillJsonPreview} onQuickMock={setQuickMockEntry} focusRequest={activityFocus} />
+          </PagePane>
+
+          <PagePane active={route === "mock"}>
+            <MockPage key={selectedInstance?.id ?? "default"} config={config} status={selectedInstance?.status ?? status} instanceName={selectedInstance?.name ?? "当前环境"} logs={logs} focusRuleId={mockFocusRuleId} onFocusHandled={clearMockFocusRule} onSaveConfig={save} onTestMock={(request) => window.forwarder.testMock(request)} onFillJson={fillJsonPreview} onNavigate={navigate} onFocusLog={focusActivityLog} />
           </PagePane>
 
           <PagePane active={route === "debug"}>
@@ -625,12 +716,25 @@ function AppContent() {
             <BuildJobsPage tasks={buildTasks} onOpenBuild={() => navigate("build")} onBackfillTask={backfillBuildTask} onNotify={(message) => notify({ kind: "success", message })} />
           </PagePane>
 
-          <PagePane active={route === "json" || route === "logs" || route === "string"}>
+          <PagePane active={route === "json"}>
             <section className="lf-view-body">
-              <WorkspacePageHeader eyebrow={`Tools · ${route === "json" ? "JSON" : route === "logs" ? "Logs" : "String"}`} title="工具" description={route === "logs" ? "查看当前环境的请求、转发与系统事件；带应答的记录可直接带入 JSON 可视化。" : "轻量处理与格式转换。工具页签保留当前输入，切换分类不会丢失内容。"} />
-              <div className="lf-tab-bar" role="tablist" aria-label="工具类别">{workspaceGroups.tools.items.map((item) => <button className={route === item.route ? "active" : ""} type="button" role="tab" aria-selected={route === item.route} key={item.route} onClick={() => navigate(item.route)}><WorkspaceIcon name={item.icon} className="lf-icon lf-icon-sm" />{item.label}</button>)}</div>
+              <WorkspacePageHeader eyebrow="Runtime · JSON" title="JSON 可视化" description="查看接口应答的层级结构；活动、日志和请求调试中的 JSON 可直接回填到这里。" />
               <KeepAlivePane active={route === "json"}><JsonPreviewPage prefillText={jsonPrefill} onPrefillApplied={() => setJsonPrefill(undefined)} /></KeepAlivePane>
-              <KeepAlivePane active={route === "logs"}><LogPanel logs={logs} selected={selectedLog} onSelect={setSelectedLog} onClear={clearLogs} onFillJson={fillJsonPreview} /></KeepAlivePane>
+            </section>
+          </PagePane>
+
+          <PagePane active={route === "compare"}>
+            <section className="lf-view-body lf-compare-view">
+              <WorkspacePageHeader eyebrow="Tools · Compare" title="响应对比" description="手动输入两个发送地址，并发发送同一份请求，先查看两侧应答，再对比状态、耗时、JSON 字段与响应头。" />
+              <ToolsTabBar activeRoute={route} onNavigate={navigate} />
+              <KeepAlivePane active={route === "compare"}><ResponseComparePage initialParamsText={config.request?.paramsText ?? DEFAULT_REQUEST_PARAMS_TEXT} onCompare={(request) => window.forwarder.compareRequests(request)} onFillJson={fillJsonPreview} /></KeepAlivePane>
+            </section>
+          </PagePane>
+
+          <PagePane active={route === "string"}>
+            <section className="lf-view-body">
+              <WorkspacePageHeader eyebrow="Tools · String" title="字符串处理" description="轻量处理与格式转换；当前输入会保留，切换页面不会丢失。" />
+              <ToolsTabBar activeRoute={route} onNavigate={navigate} />
               <KeepAlivePane active={route === "string"}><StringToolPage config={config} /></KeepAlivePane>
             </section>
           </PagePane>
@@ -638,7 +742,7 @@ function AppContent() {
           <PagePane active={route === "appearance"}>
             <section className="lf-view-body">
               <WorkspacePageHeader eyebrow="Settings · Appearance" title="外观" description="主题跟随系统或手动切换，界面密度保持工作台级信息量。所有主题都使用原型中的绿色交互色。" />
-              <AppearancePage mode={mode} theme={theme} onModeChange={setMode} />
+              <AppearancePage mode={mode} theme={theme} onModeChange={changeThemeMode} />
             </section>
           </PagePane>
 
@@ -658,6 +762,7 @@ function AppContent() {
     {loginSuccessNotice !== undefined && <LoginSuccessCard notice={loginSuccessNotice} onClose={() => setLoginSuccessNotice(undefined)} onOpenCache={openLoginCache} />}
     <UpdateCard state={updateState} dismissedVersion={dismissedUpdateVersion} hiddenDuringDownloadVersion={hiddenDownloadVersion} onDownload={downloadUpdate} onInstall={installUpdate} onDismiss={dismissUpdate} />
     {updateDismissPrompt && updateState.state === "downloading" && <UpdateCancelDialog version={updateState.update?.version} busy={updateCancelBusy} onContinue={continueUpdateDownload} onHide={hideUpdateDuringDownload} onStop={stopUpdateDownload} />}
+    {quickMockEntry !== undefined && <QuickMockDialog key={`${quickMockEntry.timestamp}-${quickMockEntry.message}`} entry={quickMockEntry} onClose={() => setQuickMockEntry(undefined)} onSave={saveQuickMock} />}
   </main>;
 }
 

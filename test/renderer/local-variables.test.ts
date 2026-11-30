@@ -69,6 +69,6 @@ test("data browser shows and searches workspace variable business labels", async
   assert.match(pageSource, /filterLocalCacheEntries\(values, query, filter, tab === "variables" \? localVariableLabel : undefined\)/);
   assert.match(pageSource, /<VariableLabelBadge label=\{variableLabel\}/);
   assert.match(pageSource, /<VariableLabelBadge label=\{selectedVariableLabel\}/);
-  assert.match(pageSource, /搜索变量名、业务标签或值/);
+  assert.match(pageSource, /搜索键名、业务标签或值/);
   assert.match(styles, /\.lf-type-badge\.business\s*\{/);
 });

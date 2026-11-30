@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AppConfig, ForwardingAddressHistory, LogEntry, ProxyInstanceSummary, RuntimeState, RuntimeStatus, UpdateState } from "../../shared/contracts";
 import { parseDirectoryInput } from "../../shared/directory-path";
+import { canCreateMockRuleFromLogEntry } from "../../shared/mock-rules";
 import { formatShortcut } from "../shortcut-labels";
+import { trackUsage } from "../usage-tracking";
 import {
   getWorkbenchFilterStorage,
   readWorkbenchInstanceFilter,
@@ -99,6 +101,10 @@ function levelClass(level: LogEntry["level"]): string {
   if (level === "warn") return "warn";
   if (level === "debug") return "idle";
   return "info";
+}
+
+function isMockLog(entry: LogEntry): boolean {
+  return entry.mockRuleId !== undefined || entry.mockRuleName !== undefined;
 }
 
 function Sparkline({ tone = "accent" }: { tone?: "accent" | "info" | "warning" }) {
@@ -378,15 +384,31 @@ export function WorkbenchPage({ instances, selectedInstance, status, config, log
 
 export interface ActivityPageProps {
   logs: LogEntry[];
-  instanceName: string;
   onClear: () => Promise<boolean>;
   onInspect: (entry: LogEntry) => void;
   onFillJson: (text: string) => void;
+  onQuickMock?: (entry: LogEntry) => void;
+  focusRequest?: { entry: LogEntry; nonce: number };
 }
 
-export function ActivityPage({ logs, instanceName, onClear, onInspect, onFillJson }: ActivityPageProps) {
+export function isSameActivityLogEntry(entry: LogEntry, target: LogEntry): boolean {
+  return entry === target || (
+    entry.timestamp === target.timestamp &&
+    entry.level === target.level &&
+    entry.message === target.message &&
+    entry.requestPath === target.requestPath &&
+    entry.statusCode === target.statusCode &&
+    entry.durationMs === target.durationMs &&
+    entry.mockRuleId === target.mockRuleId
+  );
+}
+
+export function ActivityPage({ logs, onClear, onInspect, onFillJson, onQuickMock, focusRequest }: ActivityPageProps) {
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<"all" | "request" | "cache" | "error">("all");
+  const focusedRowRef = useRef<HTMLTableRowElement | null>(null);
+  const focusEntry = focusRequest?.entry;
+  const focusNonce = focusRequest?.nonce;
   const filtered = useMemo(() => {
     const normalized = query.trim().toLocaleLowerCase();
     return logs.slice().reverse().filter((entry) => {
@@ -396,6 +418,29 @@ export function ActivityPage({ logs, instanceName, onClear, onInspect, onFillJso
       return matchesQuery && matchesKind;
     }).slice(0, 500);
   }, [kind, logs, query]);
+
+  useEffect(() => {
+    if (focusEntry === undefined || focusNonce === undefined) return;
+    setQuery("");
+    setKind("all");
+    let frame = 0;
+    let attempts = 0;
+    const reveal = () => {
+      const row = focusedRowRef.current;
+      if (row === null) {
+        if (attempts < 10) {
+          attempts += 1;
+          frame = window.requestAnimationFrame(reveal);
+        }
+        return;
+      }
+      row.scrollIntoView({ block: "center", behavior: "auto" });
+      row.focus({ preventScroll: true });
+    };
+    frame = window.requestAnimationFrame(reveal);
+    return () => window.cancelAnimationFrame(frame);
+  }, [focusEntry, focusNonce]);
+
   const exportLogs = () => {
     const blob = new Blob([JSON.stringify(filtered, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -404,13 +449,27 @@ export function ActivityPage({ logs, instanceName, onClear, onInspect, onFillJso
     anchor.download = `local-forwarder-activity-${Date.now()}.json`;
     anchor.click();
     URL.revokeObjectURL(url);
+    trackUsage("logs_export", "success");
+  };
+
+  const clearLogs = async () => {
+    if (!window.confirm("确定清空全部日志吗？")) {
+      trackUsage("logs_clear", "canceled");
+      return;
+    }
+    await onClear();
   };
   return <section className="lf-view-body">
-    <WorkspacePageHeader eyebrow="Runtime · Activity" title="活动" badge={<span className="lf-scope-pill"><span className="lf-status-dot running" /><strong>实时</strong></span>} description="代理生命周期、请求结果、缓存写入和错误统一进入活动流。选择请求事件可查看完整参数，带应答的记录可直接进入 JSON 可视化。" actions={<><button className="lf-btn" type="button" onClick={exportLogs} disabled={filtered.length === 0}>导出</button><button className="lf-btn danger" type="button" onClick={() => { if (window.confirm("确定清空全部日志吗？")) void onClear(); }} disabled={logs.length === 0}>清空</button></>} />
+    <WorkspacePageHeader eyebrow="Runtime · Activity" title="活动" badge={<span className="lf-scope-pill"><span className="lf-status-dot running" /><strong>实时</strong></span>} description="代理生命周期、请求结果、缓存写入和错误统一进入活动流。请求记录可查看完整参数，也可快速回填请求与应答并编辑成 Mock。" actions={<><button className="lf-btn" type="button" onClick={exportLogs} disabled={filtered.length === 0}>导出</button><button className="lf-btn danger" type="button" onClick={() => void clearLogs()} disabled={logs.length === 0}>清空</button></>} />
     <section className="lf-panel lf-simple-table-panel">
       <div className="lf-simple-toolbar"><label className="lf-search-control"><WorkspaceIcon name="search" className="lf-icon" /><input className="lf-search-input" type="search" placeholder="搜索路径、Action 或消息" value={query} onChange={(event) => setQuery(event.target.value)} /></label><div className="lf-filter-chips">{([['all', '全部'], ['request', '请求'], ['cache', '缓存'], ['error', '错误']] as const).map(([value, label]) => <button className={`lf-chip ${kind === value ? "active" : ""}`} type="button" key={value} onClick={() => setKind(value)}>{label}</button>)}</div><div className="lf-toolbar-spacer" /><span className="lf-faint lf-small">最近 {filtered.length} 条</span></div>
-      <div className="lf-table-wrap"><table className="lf-data-table"><thead><tr><th>时间</th><th>级别</th><th>环境</th><th>事件</th><th>详情</th><th>耗时</th><th>操作</th></tr></thead><tbody>
-        {filtered.length === 0 ? <tr><td colSpan={7}><div className="lf-table-empty">暂无活动记录。</div></td></tr> : filtered.map((entry, index) => <tr key={`${entry.timestamp}-${index}`}><td className="lf-cell-mono">{formatClock(entry.timestamp)}</td><td><span className={`lf-status-badge ${levelClass(entry.level)}`}>{entry.level.toUpperCase()}</span></td><td>{instanceName}</td><td><LogRowLabel message={entry.message} requestParams={entry.requestParams} /></td><td className="lf-cell-mono lf-cell-ellipsis" title={logDetail(entry)}>{logDetail(entry)}</td><td className="lf-cell-mono">{entry.durationMs === undefined ? "—" : `${entry.durationMs} ms`}</td><td><div className="lf-row-actions">{isRequestLog(entry) && <button className="lf-text-button" type="button" onClick={() => onInspect(entry)}>查看</button>}{hasResponseData(entry) && <button className="lf-text-button" type="button" onClick={() => onFillJson(entry.responseData!)}>JSON 可视化</button>}{!isRequestLog(entry) && !hasResponseData(entry) && <span className="lf-faint">—</span>}</div></td></tr>)}
+      <div className="lf-table-wrap"><table className="lf-data-table lf-activity-table"><colgroup><col className="lf-act-col-time" /><col className="lf-act-col-level" /><col className="lf-act-col-event" /><col className="lf-act-col-status" /><col className="lf-act-col-duration" /><col className="lf-act-col-actions" /></colgroup><thead><tr><th>时间</th><th>级别</th><th>事件</th><th>状态</th><th>耗时</th><th>操作</th></tr></thead><tbody>
+        {filtered.length === 0 ? <tr><td colSpan={6}><div className="lf-table-empty">暂无活动记录。</div></td></tr> : filtered.map((entry, index) => {
+          const mock = isMockLog(entry);
+          const status = entry.statusCode === undefined ? "—" : String(entry.statusCode);
+          const focused = focusEntry !== undefined && isSameActivityLogEntry(entry, focusEntry);
+          return <tr key={`${entry.timestamp}-${index}`} ref={focused ? focusedRowRef : undefined} className={focused ? "lf-activity-focused" : undefined} tabIndex={focused ? -1 : undefined} aria-current={focused ? "true" : undefined}><td className="lf-cell-mono lf-act-time">{formatClock(entry.timestamp)}</td><td className="lf-act-level"><span className={`lf-status-badge ${mock ? "mock" : levelClass(entry.level)}`} title={mock ? entry.mockRuleName === undefined ? "命中 Mock" : `命中 ${entry.mockRuleName}` : undefined}>{mock ? "MOCK" : entry.level.toUpperCase()}</span></td><td className="lf-act-event"><div className="lf-activity-event"><span className="lf-activity-event-text" title={entry.message}><LogRowLabel message={entry.message} requestParams={entry.requestParams} hideMethod /></span></div></td><td className="lf-cell-mono lf-act-status" title={entry.statusCode === undefined ? "无状态码" : `HTTP ${entry.statusCode}`}>{status}</td><td className="lf-cell-mono lf-act-duration">{entry.durationMs === undefined ? "—" : `${entry.durationMs} ms`}</td><td className="lf-act-actions"><div className="lf-row-actions">{isRequestLog(entry) && <button className="lf-text-button" type="button" onClick={() => onInspect(entry)}>查看</button>}{hasResponseData(entry) && <button className="lf-text-button" type="button" onClick={() => onFillJson(entry.responseData!)}>JSON 可视化</button>}{canCreateMockRuleFromLogEntry(entry) && onQuickMock !== undefined && <button className="lf-text-button" type="button" onClick={() => onQuickMock(entry)}>快速 Mock</button>}{!isRequestLog(entry) && !hasResponseData(entry) && <span className="lf-faint">—</span>}</div></td></tr>;
+        })}
       </tbody></table></div>
     </section>
   </section>;
@@ -470,7 +529,7 @@ export function AdvancedSettingsPage({ config, version, onExportConfig, onNotify
   return <section className="lf-view-body">
     <WorkspacePageHeader eyebrow="Settings · Advanced" title="高级" description="数据目录、配置导出和快捷键等低频操作收在这里。" />
     <section className="lf-panel lf-settings-panel"><h3>数据与配置</h3><p>配置文件、日志和缓存保存在本机；导出前不会上传。</p><div className="lf-settings-row"><span>应用数据目录 <code>~/Library/Application Support/Local Forwarder</code></span><button className="lf-btn small" type="button" onClick={() => onNotify("请在系统文件管理器中打开应用数据目录")}>提示</button></div><div className="lf-settings-row"><span>导出全部配置</span><button className="lf-btn small" type="button" onClick={onExportConfig}>导出</button></div><div className="lf-settings-row"><span>当前配置来源</span><code className="lf-mono">{config.projectPath ?? "默认配置"}</code></div></section>
-    <section className="lf-panel lf-settings-panel"><h3>快捷键</h3><p>命令面板与一级分类的常用入口。</p><div className="lf-settings-row"><span>搜索与命令</span><kbd>{formatShortcut("K")}</kbd></div><div className="lf-settings-row"><span>切换环境</span><kbd>{formatShortcut("P")}</kbd></div><div className="lf-settings-row"><span>切换外观</span><kbd>{formatShortcut("L")}</kbd></div><div className="lf-settings-row"><span>打开日志控制台</span><kbd>{formatShortcut("J")}</kbd></div><div className="lf-settings-row"><span>运行</span><kbd>{formatShortcut("1")}</kbd></div><div className="lf-settings-row"><span>数据</span><kbd>{formatShortcut("2")}</kbd></div><div className="lf-settings-row"><span>构建</span><kbd>{formatShortcut("3")}</kbd></div><div className="lf-settings-row"><span>工具</span><kbd>{formatShortcut("4")}</kbd></div><div className="lf-settings-row"><span>设置</span><kbd>{formatShortcut("5")}</kbd></div><div className="lf-settings-row"><span>恢复默认快捷键</span><button className="lf-btn small" type="button" onClick={() => onNotify("快捷键已恢复默认")}>恢复</button></div></section>
+    <section className="lf-panel lf-settings-panel"><h3>快捷键</h3><p>命令面板与一级分类的常用入口。</p><div className="lf-settings-row"><span>搜索与命令</span><kbd>{formatShortcut("K")}</kbd></div><div className="lf-settings-row"><span>切换环境</span><kbd>{formatShortcut("P")}</kbd></div><div className="lf-settings-row"><span>切换外观</span><kbd>{formatShortcut("L")}</kbd></div><div className="lf-settings-row"><span>打开日志控制台</span><kbd>{formatShortcut("J")}</kbd></div><div className="lf-settings-row"><span>运行</span><kbd>{formatShortcut("1")}</kbd></div><div className="lf-settings-row"><span>缓存</span><kbd>{formatShortcut("2")}</kbd></div><div className="lf-settings-row"><span>构建</span><kbd>{formatShortcut("3")}</kbd></div><div className="lf-settings-row"><span>工具</span><kbd>{formatShortcut("4")}</kbd></div><div className="lf-settings-row"><span>设置</span><kbd>{formatShortcut("5")}</kbd></div><div className="lf-settings-row"><span>恢复默认快捷键</span><button className="lf-btn small" type="button" onClick={() => onNotify("快捷键已恢复默认")}>恢复</button></div></section>
     <section className="lf-panel lf-settings-panel"><h3>关于</h3><p>Local Forwarder {version || "—"} · Electron 本地转发工作区</p><div className="lf-settings-row"><span>配置版本</span><code className="lf-mono">AppConfig v1</code></div></section>
   </section>;
 }

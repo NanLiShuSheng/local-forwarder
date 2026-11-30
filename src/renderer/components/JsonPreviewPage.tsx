@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { flattenJsonValue, jsonPreviewType, parseJsonPreviewText, parsePipeDelimitedArray, type JsonPreviewRow, type JsonPreviewValue, type PipeDelimitedArrayPreview } from "../../shared/json-preview";
+import { trackUsage } from "../usage-tracking";
 
 type JsonPreviewView = "tree" | "table" | "raw";
 
@@ -507,7 +508,9 @@ export function JsonPreviewPage({ prefillText, onPrefillApplied }: { prefillText
     try {
       updateInput(await file.text());
       setNotice(`已导入：${file.name}`);
+      trackUsage("json_import", "success");
     } catch {
+      trackUsage("json_import", "failure");
       setNotice("文件读取失败");
     }
     window.setTimeout(() => setNotice(""), 1800);
@@ -535,7 +538,9 @@ export function JsonPreviewPage({ prefillText, onPrefillApplied }: { prefillText
     try {
       await navigator.clipboard.writeText(text);
       setNotice(successMessage);
+      trackUsage("json_copy", "success");
     } catch {
+      trackUsage("json_copy", "failure");
       setNotice("复制失败，请检查剪贴板权限");
     }
     window.setTimeout(() => setNotice(""), 1800);
@@ -546,10 +551,15 @@ export function JsonPreviewPage({ prefillText, onPrefillApplied }: { prefillText
   };
 
   const formatInput = () => {
-    if (parseResult.ok) setInputText(parseResult.formatted);
+    if (!parseResult.ok) return trackUsage("json_format", "failure");
+    setInputText(parseResult.formatted);
+    trackUsage("json_format", "success");
   };
 
-  const clearInput = () => updateInput("");
+  const clearInput = () => {
+    updateInput("");
+    trackUsage("json_clear", "success");
+  };
 
   const exportPreviewImage = async () => {
     const preview = previewRef.current;
@@ -589,7 +599,9 @@ export function JsonPreviewPage({ prefillText, onPrefillApplied }: { prefillText
         window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
       }
       setNotice(scaled ? "数据预览图片已导出（数据较长，已自动缩放）" : "数据预览图片已导出");
+      trackUsage("json_export_image", "success");
     } catch {
+      trackUsage("json_export_image", "failure");
       setNotice("图片导出失败，请减少数据量后重试");
     } finally {
       setIsExporting(false);

@@ -1,8 +1,33 @@
-import type { AppConfig, ManualRequestConfig, ProxyWorkspace } from "./contracts";
+import type { AppConfig, ManualRequestConfig, MockTestRequest, ProxyWorkspace, ResponseCompareRequest } from "./contracts";
+import {
+  MAX_MOCK_DELAY_MS,
+  MAX_MOCK_HEADERS,
+  MAX_MOCK_HEADER_VALUE_LENGTH,
+  MAX_MOCK_MATCH_LENGTH,
+  MAX_MOCK_REQXML_MATCH_LENGTH,
+  MAX_MOCK_REQUEST_PARAMS_BYTES,
+  MAX_MOCK_RESPONSE_BODY_BYTES,
+  MAX_MOCK_RULES,
+  MAX_MOCK_TOTAL_BODY_BYTES,
+  MAX_MOCK_TOTAL_REQUEST_PARAMS_BYTES,
+  isMockRuleMatchType,
+  isMockRuleMethod,
+  isReqxmlMockPath,
+  isValidMockHeaderName,
+  isReservedMockPath,
+  isReservedMockHeader,
+} from "./mock-rules";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+
+function utf8ByteLength(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
+
+const MAX_RESPONSE_COMPARE_PARAMS_BYTES = 2 * 1024 * 1024;
+const MAX_RESPONSE_COMPARE_ADDRESS_LENGTH = 2048;
 
 function hasOnlyKeys(
   value: Record<string, unknown>,
@@ -40,6 +65,21 @@ export function isValidManualRequestConfig(value: unknown): value is ManualReque
   return getManualRequestConfigValidationError(value) === undefined;
 }
 
+export function getResponseCompareRequestValidationError(value: unknown): string | undefined {
+  if (!isRecord(value)) return "responseCompare";
+  if (!hasOnlyKeys(value, ["aAddress", "bAddress", "paramsText"])) return "responseCompare";
+  for (const field of ["aAddress", "bAddress"] as const) {
+    const address = value[field];
+    if (typeof address !== "string" || address.trim() === "" || address.length > MAX_RESPONSE_COMPARE_ADDRESS_LENGTH) return `responseCompare.${field}`;
+  }
+  if (typeof value.paramsText !== "string" || utf8ByteLength(value.paramsText) > MAX_RESPONSE_COMPARE_PARAMS_BYTES) return "responseCompare.paramsText";
+  return undefined;
+}
+
+export function isValidResponseCompareRequest(value: unknown): value is ResponseCompareRequest {
+  return getResponseCompareRequestValidationError(value) === undefined;
+}
+
 function getStringToolConfigValidationError(value: unknown): string | undefined {
   if (!isRecord(value)) return "stringTool";
   if (!hasOnlyKeys(value, ["inputText", "outputText", "operation", "findText", "replaceText"])) return "stringTool";
@@ -47,6 +87,68 @@ function getStringToolConfigValidationError(value: unknown): string | undefined 
     if (typeof value[field] !== "string") return `stringTool.${field}`;
   }
   if (!["replace", "remove", "uppercase", "lowercase", "url-encode", "url-decode", "json-format"].includes(value.operation as string)) return "stringTool.operation";
+  return undefined;
+}
+
+export function getMockTestRequestValidationError(value: unknown): string | undefined {
+  if (!isRecord(value)) return "mockTest";
+  if (!hasOnlyKeys(value, ["method", "path"], ["body"])) return "mockTest";
+  if (value.method !== "GET" && value.method !== "POST" && value.method !== "PUT" && value.method !== "PATCH" && value.method !== "DELETE") return "mockTest.method";
+  if (typeof value.path !== "string" || !value.path.startsWith("/") || value.path.length > MAX_MOCK_MATCH_LENGTH || /[\r\n?#]/.test(value.path)) return "mockTest.path";
+  if (value.body !== undefined && (typeof value.body !== "string" || utf8ByteLength(value.body) > MAX_MOCK_RESPONSE_BODY_BYTES)) return "mockTest.body";
+  return undefined;
+}
+
+export function isValidMockTestRequest(value: unknown): value is MockTestRequest {
+  return getMockTestRequestValidationError(value) === undefined;
+}
+
+export function getMockRulesValidationError(value: unknown): string | undefined {
+  if (!Array.isArray(value)) return "mockRules";
+  if (value.length > MAX_MOCK_RULES) return "mockRules";
+  const ids = new Set<string>();
+  let totalBodyBytes = 0;
+  let totalRequestParamsBytes = 0;
+  for (const [index, rule] of value.entries()) {
+    const prefix = `mockRules[${index}]`;
+    if (!isRecord(rule)) return prefix;
+    if (!hasOnlyKeys(
+      rule,
+      ["id", "name", "enabled", "method", "match", "status", "delayMs", "headers", "body"],
+      ["matchType", "reqxmlAction", "reqxmlServiceId", "requestParams"],
+    )) return prefix;
+    if (typeof rule.id !== "string" || rule.id.length === 0 || rule.id.length > 128 || ids.has(rule.id)) return `${prefix}.id`;
+    ids.add(rule.id);
+    if (typeof rule.name !== "string" || rule.name.trim().length === 0 || rule.name.length > 200) return `${prefix}.name`;
+    if (typeof rule.enabled !== "boolean") return `${prefix}.enabled`;
+    if (!isMockRuleMethod(rule.method)) return `${prefix}.method`;
+    if (typeof rule.match !== "string" || !rule.match.startsWith("/") || rule.match.length > MAX_MOCK_MATCH_LENGTH || /[\r\n?#]/.test(rule.match) || isReservedMockPath(rule.match)) return `${prefix}.match`;
+    if (rule.matchType !== undefined && !isMockRuleMatchType(rule.matchType)) return `${prefix}.matchType`;
+    const reqxmlAction = rule.reqxmlAction;
+    const reqxmlServiceId = rule.reqxmlServiceId;
+    if (reqxmlAction !== undefined && (typeof reqxmlAction !== "string" || reqxmlAction.trim() === "" || reqxmlAction.length > MAX_MOCK_REQXML_MATCH_LENGTH || /[\u0000-\u001f\u007f]/.test(reqxmlAction))) return `${prefix}.reqxmlAction`;
+    if (reqxmlServiceId !== undefined && (typeof reqxmlServiceId !== "string" || reqxmlServiceId.trim() === "" || reqxmlServiceId.length > MAX_MOCK_REQXML_MATCH_LENGTH || /[\u0000-\u001f\u007f]/.test(reqxmlServiceId))) return `${prefix}.reqxmlServiceId`;
+    if ((reqxmlAction !== undefined || reqxmlServiceId !== undefined) && !isReqxmlMockPath(rule.match)) return `${prefix}.match`;
+    if (rule.requestParams !== undefined) {
+      if (typeof rule.requestParams !== "string" || utf8ByteLength(rule.requestParams) > MAX_MOCK_REQUEST_PARAMS_BYTES) return `${prefix}.requestParams`;
+      totalRequestParamsBytes += utf8ByteLength(rule.requestParams);
+      if (totalRequestParamsBytes > MAX_MOCK_TOTAL_REQUEST_PARAMS_BYTES) return "mockRules";
+    }
+    if (typeof rule.status !== "number" || !Number.isInteger(rule.status) || rule.status < 100 || rule.status > 599) return `${prefix}.status`;
+    if (typeof rule.delayMs !== "number" || !Number.isInteger(rule.delayMs) || rule.delayMs < 0 || rule.delayMs > MAX_MOCK_DELAY_MS) return `${prefix}.delayMs`;
+    if (!isRecord(rule.headers)) return `${prefix}.headers`;
+    const headerEntries = Object.entries(rule.headers);
+    if (headerEntries.length > MAX_MOCK_HEADERS) return `${prefix}.headers`;
+    for (const [name, headerValue] of headerEntries) {
+      if (!isValidMockHeaderName(name) || isReservedMockHeader(name)) return `${prefix}.headers.${name}`;
+      if (typeof headerValue !== "string" || headerValue.length > MAX_MOCK_HEADER_VALUE_LENGTH || /[\r\n]/.test(headerValue)) return `${prefix}.headers.${name}`;
+    }
+    if (typeof rule.body !== "string") return `${prefix}.body`;
+    const bodyBytes = utf8ByteLength(rule.body);
+    if (bodyBytes > MAX_MOCK_RESPONSE_BODY_BYTES) return `${prefix}.body`;
+    totalBodyBytes += bodyBytes;
+    if (totalBodyBytes > MAX_MOCK_TOTAL_BODY_BYTES) return "mockRules";
+  }
   return undefined;
 }
 
@@ -86,7 +188,7 @@ export function getAppConfigValidationError(value: unknown): string | undefined 
     "mapValues",
     "accounts",
     "cache",
-  ], ["legacy", "projectPath", "localText", "request", "stringTool", "forwardingAddressHistory"])) return "root";
+  ], ["legacy", "projectPath", "localText", "request", "stringTool", "forwardingAddressHistory", "mockRules"])) return "root";
 
   const server = value.server;
   if (!isRecord(server)) return "server";
@@ -157,6 +259,10 @@ export function getAppConfigValidationError(value: unknown): string | undefined 
   if (value.stringTool !== undefined) {
     const stringToolField = getStringToolConfigValidationError(value.stringTool);
     if (stringToolField !== undefined) return stringToolField;
+  }
+  if (value.mockRules !== undefined) {
+    const mockRulesField = getMockRulesValidationError(value.mockRules);
+    if (mockRulesField !== undefined) return mockRulesField;
   }
 
   if (!isRecord(value.localValues)) return "localValues";

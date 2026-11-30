@@ -35,6 +35,8 @@ const IPC_CHANNELS = {
   decryptDirectory: "decryption:run",
   decryptionProgress: "decryption:progress",
   sendRequest: "request:send",
+  compareRequests: "request:compare",
+  testMock: "mock:test",
   listProxyInstances: "proxy-instances:list",
   selectProxyInstance: "proxy-instances:select",
   createProxyInstance: "proxy-instances:create",
@@ -48,6 +50,7 @@ const IPC_CHANNELS = {
   status: "runtime:status",
   logs: "runtime:logs",
   clearLogs: "runtime:logs:clear",
+  trackUsageEvent: "analytics:event",
 } as const;
 
 const api: ForwarderApi = {
@@ -102,6 +105,8 @@ const api: ForwarderApi = {
     return () => ipcRenderer.removeListener(IPC_CHANNELS.decryptionProgress, handler);
   },
   sendRequest: (request) => ipcRenderer.invoke(IPC_CHANNELS.sendRequest, request),
+  compareRequests: (request) => ipcRenderer.invoke(IPC_CHANNELS.compareRequests, request),
+  testMock: (request) => ipcRenderer.invoke(IPC_CHANNELS.testMock, request),
   start: (id?: string) => ipcRenderer.invoke(IPC_CHANNELS.start, id),
   stop: (id?: string) => ipcRenderer.invoke(IPC_CHANNELS.stop, id),
   startAll: () => ipcRenderer.invoke(IPC_CHANNELS.startAll),
@@ -109,6 +114,7 @@ const api: ForwarderApi = {
   status: () => ipcRenderer.invoke(IPC_CHANNELS.status),
   logs: () => ipcRenderer.invoke(IPC_CHANNELS.logs),
   clearLogs: () => ipcRenderer.invoke(IPC_CHANNELS.clearLogs),
+  trackUsageEvent: (event) => ipcRenderer.invoke(IPC_CHANNELS.trackUsageEvent, event),
 };
 
 contextBridge.exposeInMainWorld("forwarder", api);

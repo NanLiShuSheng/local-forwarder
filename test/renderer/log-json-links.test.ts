@@ -4,7 +4,7 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { LogPanel } from "../../src/renderer/components/LogPanel";
-import { ActivityPage } from "../../src/renderer/components/WorkspacePages";
+import { ActivityPage, isSameActivityLogEntry } from "../../src/renderer/components/WorkspacePages";
 import { WorkspaceDock } from "../../src/renderer/components/WorkspaceChrome";
 import type { LogEntry } from "../../src/shared/contracts";
 
@@ -25,10 +25,10 @@ const responseLog: LogEntry = {
 function renderActivity(entry: LogEntry): string {
   return renderToStaticMarkup(createElement(ActivityPage, {
     logs: [entry],
-    instanceName: "测试环境",
     onClear: async () => true,
     onInspect: () => undefined,
     onFillJson: () => undefined,
+    onQuickMock: () => undefined,
   }));
 }
 
@@ -66,6 +66,7 @@ test("log surfaces hide the JSON action when no response body exists", () => {
 test("log surfaces label reqxml rows with the action and service id like the legacy client", () => {
   const expected = /reqxml\/<span class="log-request-action">49055<\/span>\/esb\.wwygt\.zhcx\.cxzjzhxx/;
   assert.match(renderActivity(responseLog), expected);
+  assert.match(renderActivity(responseLog), /快速 Mock/);
 
   const dock = renderToStaticMarkup(createElement(WorkspaceDock, {
     logs: [responseLog],
@@ -79,6 +80,65 @@ test("log surfaces label reqxml rows with the action and service id like the leg
   }));
   assert.match(dock, expected);
   assert.doesNotMatch(renderActivity(responseLog), /HTTP \/reqxml/);
+});
+
+test("activity rows keep actions visible, omit request methods, and highlight mock hits", async () => {
+  const requestLog: LogEntry = {
+    ...responseLog,
+    message: "GET /api/orders?from=app",
+    requestPath: "/api/orders",
+    requestParams: "GET /api/orders?from=app",
+  };
+  const activity = renderActivity(requestLog);
+  assert.doesNotMatch(activity, /<th>环境<\/th>/);
+  assert.match(activity, /<th>事件<\/th>/);
+  assert.match(activity, /<th>状态<\/th>/);
+  assert.match(activity, /class="lf-activity-event-text"[^>]*>\/api\/orders\?from=app</);
+  assert.doesNotMatch(activity, />GET \/api\/orders/);
+  assert.match(activity, /class="lf-cell-mono lf-act-status" title="HTTP 200">200</);
+  assert.doesNotMatch(activity, /含应答数据/);
+  assert.match(activity, /查看[\s\S]*JSON 可视化[\s\S]*快速 Mock/);
+
+  const mockActivity = renderActivity({ ...responseLog, mockRuleId: "mock-login", mockRuleName: "登录成功" });
+  assert.match(mockActivity, /class="lf-status-badge mock" title="命中 登录成功">MOCK</);
+  assert.doesNotMatch(mockActivity, /lf-mock-badge/);
+  assert.equal((mockActivity.match(/>MOCK</g) ?? []).length, 1);
+
+  const styles = await readFile("src/renderer/styles.css", "utf8");
+  assert.match(styles, /\.lf-activity-table\s*\{[^}]*min-width:\s*860px[^}]*table-layout:\s*fixed/);
+  assert.match(styles, /\.lf-activity-table \.lf-act-col-status\s*\{[^}]*width:\s*72px/);
+  assert.match(styles, /\.lf-activity-table \.lf-act-col-actions\s*\{[^}]*width:\s*226px/);
+  assert.match(styles, /\.lf-status-badge\.mock\s*\{[^}]*color:\s*var\(--lf-purple\)/);
+  assert.doesNotMatch(styles, /\.lf-mock-badge\s*\{/);
+});
+
+test("activity focus requests highlight and reveal the matching record", async () => {
+  const target: LogEntry = {
+    ...responseLog,
+    message: "POST /api/orders",
+    requestPath: "/api/orders",
+    durationMs: 21,
+    mockRuleId: "mock-orders",
+    mockRuleName: "订单 Mock",
+  };
+  assert.equal(isSameActivityLogEntry({ ...target }, target), true);
+  assert.equal(isSameActivityLogEntry({ ...target, requestPath: "/api/other" }, target), false);
+
+  const markup = renderToStaticMarkup(createElement(ActivityPage, {
+    logs: [responseLog, target],
+    onClear: async () => true,
+    onInspect: () => undefined,
+    onFillJson: () => undefined,
+    onQuickMock: () => undefined,
+    focusRequest: { entry: target, nonce: 1 },
+  }));
+  assert.match(markup, /<tr[^>]*class="lf-activity-focused"[^>]*tabindex="-1"[^>]*aria-current="true"/);
+  assert.equal((markup.match(/lf-activity-focused/g) ?? []).length, 1);
+
+  const source = await readFile("src/renderer/components/WorkspacePages.tsx", "utf8");
+  assert.match(source, /setQuery\(""\);[\s\S]*?setKind\("all"\)/);
+  assert.match(source, /focusedRowRef\.current[\s\S]*?scrollIntoView\(\{ block: "center", behavior: "auto" \}\)/);
+  assert.match(source, /row\.focus\(\{ preventScroll: true \}\)/);
 });
 
 test("App routes every log JSON action through the shared JSON prefill and closes the console", async () => {

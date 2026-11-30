@@ -6,6 +6,7 @@ import {
   BUILD_TASK_HISTORY_LIMIT,
   BUILD_TASK_HISTORY_STORAGE_KEY,
   readBuildTaskHistory,
+  upsertBuildTask,
   writeBuildTaskHistory,
   type BuildTaskHistoryStorage,
 } from "../../src/renderer/build-task-history";
@@ -51,6 +52,31 @@ test("keeps only the latest 20 valid build tasks", () => {
   assert.deepEqual(loaded.map((task) => task.id), Array.from({ length: 20 }, (_, index) => `build-${24 - index}`));
 });
 
+test("keeps only the newest task for each identical source and output directory pair", () => {
+  const storage = statefulStorage(JSON.stringify([
+    buildTask(1, { id: "older", inputDir: "/workspace/src", outputDir: "/workspace/out", startedAt: 100 }),
+    buildTask(2, { id: "other-output", inputDir: "/workspace/src", outputDir: "/workspace/other", startedAt: 200 }),
+    buildTask(3, { id: "newest", inputDir: "/workspace/src", outputDir: "/workspace/out", startedAt: 300 }),
+    buildTask(4, { id: "other-input", inputDir: "/workspace/other", outputDir: "/workspace/out", startedAt: 250 }),
+  ]));
+
+  const loaded = readBuildTaskHistory(storage);
+
+  assert.deepEqual(loaded.map((task) => task.id), ["newest", "other-input", "other-output"]);
+});
+
+test("upserting a task replaces the previous task with the same directory pair", () => {
+  const tasks = [
+    buildTask(1, { id: "older", inputDir: "/workspace/src", outputDir: "/workspace/out", startedAt: 100 }),
+    buildTask(2, { id: "other", inputDir: "/workspace/src", outputDir: "/workspace/other", startedAt: 200 }),
+  ];
+  const newest = buildTask(3, { id: "newest", inputDir: "/workspace/src", outputDir: "/workspace/out", startedAt: 300 });
+
+  const next = upsertBuildTask(tasks, newest);
+
+  assert.deepEqual(next.map((task) => task.id), ["newest", "other"]);
+});
+
 test("ignores corrupt records and invalid task history payloads", () => {
   const storage = statefulStorage(JSON.stringify([
     buildTask(1),
@@ -85,6 +111,18 @@ test("writes only the latest 20 tasks in newest-first order", () => {
   assert.equal(written.at(-1)?.id, "build-5");
 });
 
+test("writes only the newest task for each directory pair", () => {
+  const storage = statefulStorage(null);
+
+  writeBuildTaskHistory(storage, [
+    buildTask(1, { id: "older", inputDir: "/workspace/src", outputDir: "/workspace/out", startedAt: 100 }),
+    buildTask(2, { id: "newest", inputDir: "/workspace/src", outputDir: "/workspace/out", startedAt: 200 }),
+  ]);
+
+  const written = JSON.parse(storage.getItem(BUILD_TASK_HISTORY_STORAGE_KEY) ?? "[]") as BuildTask[];
+  assert.deepEqual(written.map((task) => task.id), ["newest"]);
+});
+
 test("task history persistence is best effort", () => {
   const storage: BuildTaskHistoryStorage = {
     getItem: () => {
@@ -106,5 +144,5 @@ test("app hydrates, persists, and caps build task history", async () => {
 
   assert.match(source, /useState<BuildTask\[\]>\(\(\) => readBuildTaskHistory\(getBuildTaskHistoryStorage\(\)\)\)/);
   assert.match(source, /useEffect\(\(\) => \{\s*writeBuildTaskHistory\(getBuildTaskHistoryStorage\(\), buildTasks\);\s*\}, \[buildTasks\]\)/);
-  assert.match(source, /\[task, \.\.\.current\]\.slice\(0, BUILD_TASK_HISTORY_LIMIT\)/);
+  assert.match(source, /setBuildTasks\(\(current\) => upsertBuildTask\(current, task\)\)/);
 });

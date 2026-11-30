@@ -18,6 +18,7 @@ interface HttpRuntime extends TcpBridgeLike {
   deleteFileValue(filename: string): void;
   clearFileValues?(): void;
   setMapValues?(values: Record<string, string>): void;
+  setMockRules?(rules: NonNullable<AppConfig["mockRules"]>): void;
 }
 
 export interface ForwardingServiceOptions {
@@ -35,9 +36,10 @@ function cloneConfig(config: AppConfig): AppConfig {
   return JSON.parse(JSON.stringify(config)) as AppConfig;
 }
 
-function withoutRequest(config: AppConfig): AppConfig {
+function withoutHotConfig(config: AppConfig): AppConfig {
   const runtimeConfig = cloneConfig(config);
   delete runtimeConfig.request;
+  delete runtimeConfig.mockRules;
   return runtimeConfig;
 }
 
@@ -106,6 +108,7 @@ export class ForwardingService {
         timeoutMs: this.config.server.timeoutMs,
         projectPath: this.config.projectPath,
         rules: this.config.httpRules,
+        mockRules: this.config.mockRules,
         localValues: this.config.localValues,
         mapValues: this.config.mapValues,
         fileValues: Object.fromEntries(Object.entries(this.config.legacy?.files ?? {}).filter(([, value]) => typeof value === "string")) as Record<string, string>,
@@ -253,11 +256,19 @@ export class ForwardingService {
 
   public async saveConfig(config: AppConfig): Promise<void> {
     if (!isValidAppConfig(config)) throw new Error(`Invalid configuration: ${getAppConfigValidationError(config) ?? "unknown field"}`);
-    if (this.state === "running" && !isDeepStrictEqual(withoutRequest(this.config), withoutRequest(config))) {
+    if (this.state === "running" && !isDeepStrictEqual(withoutHotConfig(this.config), withoutHotConfig(config))) {
       throw new Error("stop the service before changing configuration");
     }
+    const previous = this.config;
     this.config = cloneConfig(config);
-    await this.configStore?.save(this.config);
+    this.http?.setMockRules?.(this.config.mockRules ?? []);
+    try {
+      await this.configStore?.save(this.config);
+    } catch (error) {
+      this.config = previous;
+      this.http?.setMockRules?.(previous.mockRules ?? []);
+      throw error;
+    }
   }
 
   public mergeLocalValues(values: Record<string, string>): void {

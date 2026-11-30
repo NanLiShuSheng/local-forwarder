@@ -38,6 +38,8 @@ test("IPC channels expose stable runtime commands", () => {
     decryptDirectory: "decryption:run",
     decryptionProgress: "decryption:progress",
     sendRequest: "request:send",
+    compareRequests: "request:compare",
+    testMock: "mock:test",
     listProxyInstances: "proxy-instances:list",
     selectProxyInstance: "proxy-instances:select",
     createProxyInstance: "proxy-instances:create",
@@ -51,6 +53,7 @@ test("IPC channels expose stable runtime commands", () => {
     status: "runtime:status",
     logs: "runtime:logs",
     clearLogs: "runtime:logs:clear",
+    trackUsageEvent: "analytics:event",
   });
   const status: RuntimeStatus = { state: "stopped", requestCount: 0, tcpConnections: 0 };
   assert.equal(status.state, "stopped");

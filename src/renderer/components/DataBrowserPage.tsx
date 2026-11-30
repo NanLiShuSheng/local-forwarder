@@ -12,6 +12,7 @@ import {
   type LocalCacheFilter,
 } from "../local-cache-data";
 import { localVariableLabel } from "../local-variable-data";
+import { trackUsage } from "../usage-tracking";
 import type { WorkspaceRoute } from "../workspace-navigation";
 import { WorkspaceIcon } from "./WorkspaceChrome";
 import { useToast } from "./ToastProvider";
@@ -32,7 +33,7 @@ const tabs: Array<{ tab: DataTab; label: string; route: WorkspaceRoute }> = [
   { tab: "session", label: "登录缓存", route: "session" },
   { tab: "kv", label: "本地缓存", route: "kv" },
   { tab: "files", label: "文件缓存", route: "files" },
-  { tab: "variables", label: "本地变量", route: "variables" },
+  { tab: "variables", label: "原生缓存", route: "variables" },
 ];
 
 const sourceCopy: Record<DataTab, string> = {
@@ -191,7 +192,7 @@ export function DataBrowserPage({ tab, selectedInstance, sessionValues, onSaveSe
         if (!result.ok) throw new Error(result.error ?? "本地缓存保存失败");
       } else if (tab === "variables") {
         const result = await window.forwarder.saveSharedValues(next);
-        if (!result.ok) throw new Error(result.error ?? "本地变量保存失败");
+        if (!result.ok) throw new Error(result.error ?? "原生缓存保存失败");
       } else {
         const removed = Object.keys(valuesRef.current).filter((key) => next[key] === undefined);
         for (const key of removed) {
@@ -228,9 +229,17 @@ export function DataBrowserPage({ tab, selectedInstance, sessionValues, onSaveSe
 
   const saveNew = async () => {
     const key = newKey.trim().toUpperCase();
-    if (key === "") return notifyError("键名不能为空", "无法新增数据");
-    if (valuesRef.current[key] !== undefined) return notifyError(`键“${key}”已存在`, "无法新增数据");
-    if (await persist({ ...valuesRef.current, [key]: newValue })) {
+    if (key === "") {
+      trackUsage("cache_add", "failure");
+      return notifyError("键名不能为空", "无法新增数据");
+    }
+    if (valuesRef.current[key] !== undefined) {
+      trackUsage("cache_add", "failure");
+      return notifyError(`键“${key}”已存在`, "无法新增数据");
+    }
+    const saved = await persist({ ...valuesRef.current, [key]: newValue });
+    trackUsage("cache_add", saved ? "success" : "failure");
+    if (saved) {
       setSelectedKey(key);
       setAdding(false);
       setNewKey("");
@@ -241,7 +250,9 @@ export function DataBrowserPage({ tab, selectedInstance, sessionValues, onSaveSe
 
   const saveEditing = async (): Promise<boolean> => {
     if (selectedEntry === undefined) return false;
-    if (await persist({ ...valuesRef.current, [selectedEntry.key]: draft })) {
+    const saved = await persist({ ...valuesRef.current, [selectedEntry.key]: draft });
+    trackUsage("cache_save", saved ? "success" : "failure");
+    if (saved) {
       setEditing(false);
       notify({ kind: "success", message: `${selectedEntry.key} 已保存` });
       return true;
@@ -250,29 +261,40 @@ export function DataBrowserPage({ tab, selectedInstance, sessionValues, onSaveSe
   };
 
   const deleteSelected = async () => {
-    if (selectedEntry === undefined || !window.confirm(`确定删除“${selectedEntry.key}”吗？`)) return;
+    if (selectedEntry === undefined) return;
+    if (!window.confirm(`确定删除“${selectedEntry.key}”吗？`)) {
+      trackUsage("cache_delete", "canceled");
+      return;
+    }
     const next = { ...valuesRef.current };
     delete next[selectedEntry.key];
-    if (await persist(next)) notify({ kind: "success", message: `${selectedEntry.key} 已删除` });
+    const saved = await persist(next);
+    trackUsage("cache_delete", saved ? "success" : "failure");
+    if (saved) notify({ kind: "success", message: `${selectedEntry.key} 已删除` });
   };
 
   const clearAll = async () => {
-    if (!window.confirm("确定清空当前数据分类吗？此操作不可撤销。")) return;
+    if (!window.confirm("确定清空当前数据分类吗？此操作不可撤销。")) {
+      trackUsage("cache_clear", "canceled");
+      return;
+    }
+    let cleared = false;
     if (tab === "files") {
       setBusy(true);
       try {
         const result = await window.forwarder.clearFileValues(instanceId);
         if (!result.ok) throw new Error(result.error ?? "文件缓存清空失败");
         replaceValues({});
+        cleared = true;
       } catch (cause) {
         notifyError(cause, "数据清空失败");
         return;
       } finally {
         setBusy(false);
       }
-    } else if (!await persist({})) {
-      return;
-    }
+    } else cleared = await persist({});
+    trackUsage("cache_clear", cleared ? "success" : "failure");
+    if (!cleared) return;
     try {
       setCounts((current) => ({ ...current, [tab]: 0 }));
       setSelectedKey(undefined);
@@ -290,7 +312,9 @@ export function DataBrowserPage({ tab, selectedInstance, sessionValues, onSaveSe
       notifyError(cause, "文本格式无效");
       return false;
     }
-    if (await persist(parsed)) {
+    const saved = await persist(parsed);
+    trackUsage("cache_save", saved ? "success" : "failure");
+    if (saved) {
       setDirtyText(false);
       setSelectedKey(Object.keys(parsed)[0]);
       notify({ kind: "success", message: "文本数据已保存" });
@@ -319,6 +343,7 @@ export function DataBrowserPage({ tab, selectedInstance, sessionValues, onSaveSe
     anchor.download = `local-forwarder-${tab}-${new Date().toISOString().slice(0, 10)}.json`;
     anchor.click();
     URL.revokeObjectURL(url);
+    trackUsage("cache_export", "success");
     notify({ kind: "success", message: "数据已导出" });
   };
 
@@ -333,14 +358,17 @@ export function DataBrowserPage({ tab, selectedInstance, sessionValues, onSaveSe
       } catch {
         imported = parseLocalCacheText(raw);
       }
-      if (await persist({ ...valuesRef.current, ...imported })) notify({ kind: "success", message: `已导入 ${Object.keys(imported).length} 项` });
+      const saved = await persist({ ...valuesRef.current, ...imported });
+      trackUsage("cache_import", saved ? "success" : "failure");
+      if (saved) notify({ kind: "success", message: `已导入 ${Object.keys(imported).length} 项` });
     } catch (cause) {
+      trackUsage("cache_import", "failure");
       notifyError(cause, "数据导入失败");
     }
   };
 
   const scopeLabel = tab === "variables" ? "工作区共享" : selectedInstance?.name ?? "当前环境";
-  const pageTitle = tab === "session" ? "action100/104/105请求缓存" : tab === "kv" ? "/reqsavemap" : tab === "files" ? "/reqsavefile" : tab === "variables" ? "APP原生缓存值" : "数据";
+  const pageTitle = tab === "session" ? "action100/104/105请求缓存" : tab === "kv" ? "/reqsavemap" : tab === "files" ? "/reqsavefile" : tab === "variables" ? "/reqsofttodo" : "缓存";
   const selectedDisplay = selectedEntry === undefined ? "" : editing ? draft : displayValue(tab, selectedEntry);
   const selectedMeta = selectedEntry === undefined ? "" : tab === "files" ? decodeFileCacheValue(selectedEntry.value) : selectedEntry.value;
   const selectedVariableLabel = tab === "variables" && selectedEntry !== undefined ? localVariableLabel(selectedEntry.key) : undefined;
@@ -350,7 +378,7 @@ export function DataBrowserPage({ tab, selectedInstance, sessionValues, onSaveSe
       <div>
         <p className="lf-page-eyebrow">{`Data · ${tabs.find((item) => item.tab === tab)?.label ?? "Browser"}`}</p>
         <div className="lf-page-title-line"><h1>{pageTitle}</h1><span className="lf-scope-pill"><span className={`lf-status-dot ${tab === "variables" ? "" : selectedInstance?.status.state === "running" ? "running" : "stopped"}`} />{tab === "variables" ? <><strong>工作区</strong><span>· 全局共享</span></> : <><strong>{scopeLabel}</strong><span>· 数据随环境切换</span></>}</span></div>
-        <p className="lf-page-sub">登录缓存、本地缓存、文件缓存与本地变量共用一套浏览、筛选和编辑体验。</p>
+        <p className="lf-page-sub">登录缓存、本地缓存、文件缓存与原生缓存共用一套浏览、筛选和编辑体验。</p>
       </div>
       <div className="lf-page-actions">
         <input ref={importRef} hidden type="file" accept=".json,.txt,text/plain,application/json" onChange={(event) => { const file = event.target.files?.[0]; if (file !== undefined) void importData(file); event.target.value = ""; }} />
@@ -367,7 +395,7 @@ export function DataBrowserPage({ tab, selectedInstance, sessionValues, onSaveSe
         <div className="lf-data-scope"><span className={`lf-status-dot ${tab === "variables" ? "" : selectedInstance?.status.state === "running" ? "running" : "stopped"}`} /><strong>{scopeLabel}</strong><span>· {tab === "variables" ? "所有环境共享" : "数据随环境切换"}</span></div>
       </div>
       <div className="lf-data-toolbar">
-        <label className="lf-search-control"><WorkspaceIcon name="search" className="lf-icon" /><input className="lf-search-input" type="search" placeholder={tab === "variables" ? "搜索变量名、业务标签或值" : "搜索键名或值"} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+        <label className="lf-search-control"><WorkspaceIcon name="search" className="lf-icon" /><input className="lf-search-input" type="search" placeholder={tab === "variables" ? "搜索键名、业务标签或值" : "搜索键名或值"} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
         <div className="lf-filter-chips">
           {([['all', `全部 ${stats.total}`], ['value', `有值 ${stats.nonEmpty}`], ['json', `JSON ${stats.json}`], ['empty', `空值 ${stats.empty}`]] as const).map(([value, label]) => <button className={`lf-chip ${filter === value ? "active" : ""}`} type="button" key={value} onClick={() => setFilter(value)}>{label}</button>)}
         </div>

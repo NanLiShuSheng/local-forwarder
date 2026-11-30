@@ -19,6 +19,7 @@ export interface ManualRequestOptions {
 export interface ManualRequestResult {
   statusCode?: number;
   statusMessage?: string;
+  headers?: Record<string, string>;
   body: string;
   durationMs: number;
 }
@@ -167,6 +168,9 @@ export function sendManualRequest(options: ManualRequestOptions, dependencies: M
       response.once("end", () => finish(() => resolve({
         statusCode: response.statusCode,
         statusMessage: response.statusMessage,
+        headers: Object.fromEntries(Object.entries(response.headers).flatMap(([name, value]) => value === undefined
+          ? []
+          : [[name.toLowerCase(), Array.isArray(value) ? value.join(", ") : String(value)]])),
         body: Buffer.concat(chunks).toString("utf8"),
         durationMs: Date.now() - started,
       })));

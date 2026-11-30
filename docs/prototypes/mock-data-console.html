@@ -1,0 +1,465 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Local Forwarder · Mock 数据工作台</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --app-bg: #0d1117;
+      --sidebar-bg: #010409;
+      --panel: #151b23;
+      --surface: #212830;
+      --surface-soft: #1a2029;
+      --hover: rgb(84 192 145 / 8%);
+      --selected: rgb(84 192 145 / 12%);
+      --input: #010409;
+      --line: #2f3742;
+      --line-strong: #3d444d;
+      --text: #f0f6fc;
+      --text-soft: #b7bdc8;
+      --muted: #949ca6;
+      --faint: #656c76;
+      --accent: #54c091;
+      --accent-strong: #7adab3;
+      --accent-soft: rgb(84 192 145 / 11%);
+      --accent-line: rgb(84 192 145 / 24%);
+      --danger: #f85149;
+      --danger-soft: rgb(248 81 73 / 10%);
+      --warning: #d29922;
+      --warning-soft: rgb(210 153 34 / 10%);
+      --info: #58a6ff;
+      --info-soft: rgb(88 166 255 / 11%);
+      --mono: "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; }
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: var(--app-bg);
+      color: var(--text);
+      font: 13px/1.45 var(--sans);
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    svg { display: block; }
+    .icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+    .icon-sm { width: 14px; height: 14px; }
+    .mono { font-family: var(--mono); }
+
+    .app {
+      width: 100vw;
+      height: 100vh;
+      min-height: 760px;
+      display: grid;
+      grid-template-rows: 54px minmax(0, 1fr) 30px;
+      overflow: hidden;
+      background:
+        radial-gradient(circle at 68% -8%, rgb(84 192 145 / 9%), transparent 34%),
+        var(--app-bg);
+    }
+
+    .titlebar { display: flex; align-items: center; gap: 10px; padding: 0 14px 0 10px; border-bottom: 1px solid var(--line); background: #0b1118; }
+    .brand { width: 330px; flex: 0 0 330px; display: flex; align-items: center; gap: 10px; padding-left: 4px; }
+    .brand-mark { width: 31px; height: 31px; display: grid; place-items: center; border-radius: 9px; color: #06231b; background: linear-gradient(145deg, #a2ffe3 0%, #73f1cc 48%, #57dfb5 100%); box-shadow: 0 7px 18px rgb(84 192 145 / 18%); font-size: 11px; font-weight: 900; letter-spacing: -0.04em; }
+    .brand-copy { min-width: 0; white-space: nowrap; }
+    .brand-copy strong { display: block; font-size: 12.5px; line-height: 1.2; letter-spacing: -0.01em; }
+    .brand-copy span { display: block; margin-top: 3px; color: var(--faint); font: 8px/1 var(--mono); letter-spacing: 0.13em; }
+    .env-toggle { height: 34px; display: flex; align-items: center; gap: 7px; border: 1px solid var(--line); border-radius: 8px; padding: 0 10px; color: var(--text-soft); background: var(--panel); font-size: 11px; white-space: nowrap; }
+    .env-toggle .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+    .env-toggle .meta { color: var(--faint); font: 9px var(--mono); }
+    .cmdbar { height: 33px; max-width: 510px; flex: 1 1 auto; display: flex; align-items: center; gap: 8px; margin: 0 auto; border: 1px solid var(--line); border-radius: 8px; padding: 0 9px; color: var(--muted); background: var(--panel); font-size: 10.5px; }
+    .cmdbar span { flex: 1; }
+    kbd { min-width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); border-bottom-color: var(--line-strong); border-radius: 5px; padding: 0 4px; color: var(--faint); background: var(--surface-soft); font: 9px/1 var(--mono); }
+    .title-actions { display: flex; align-items: center; gap: 3px; }
+    .icon-button { width: 31px; height: 31px; display: grid; place-items: center; border: 0; border-radius: 8px; color: var(--muted); background: transparent; }
+    .icon-button:hover { color: var(--text); background: var(--hover); }
+    .avatar { width: 30px; height: 30px; display: grid; place-items: center; margin-left: 4px; border: 1px solid rgb(88 166 255 / 28%); border-radius: 8px; color: var(--info); background: var(--info-soft); font-size: 10px; font-weight: 800; }
+
+    .shell { min-width: 0; min-height: 0; display: grid; grid-template-columns: 64px 220px minmax(0, 1fr); }
+    .rail { min-height: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 6px; border-right: 1px solid var(--line); background: #0b1017; }
+    .rail-button { width: 52px; height: 52px; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: 0; border-radius: 10px; color: var(--faint); background: transparent; font-size: 9px; font-weight: 650; }
+    .rail-button .icon { width: 20px; height: 20px; }
+    .rail-button.active { color: var(--accent); background: var(--accent-soft); }
+    .rail-button.active::before { position: absolute; top: 12px; bottom: 12px; left: -6px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); content: ""; }
+    .rail-spacer { flex: 1; }
+    .rail-rule { width: 26px; height: 1px; margin: 6px 0; background: var(--line); }
+
+    .sidebar { min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--sidebar-bg); }
+    .side-head { padding: 20px 18px 12px; }
+    .eyebrow { margin: 0 0 7px; color: var(--faint); font-size: 8.5px; font-weight: 750; letter-spacing: 0.16em; text-transform: uppercase; }
+    .side-head h1 { margin: 0; font-size: 19px; line-height: 1.15; letter-spacing: -0.035em; }
+    .side-head p { margin: 6px 0 0; color: var(--muted); font-size: 10.5px; }
+    .instance-card { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; align-items: center; gap: 9px; margin: 4px 10px 8px; border: 1px solid var(--line); border-radius: 10px; padding: 9px; background: linear-gradient(145deg, #121c26, #0f161f); }
+    .instance-icon { width: 30px; height: 30px; display: grid; place-items: center; border: 1px solid var(--accent-line); border-radius: 8px; color: var(--accent); background: var(--accent-soft); }
+    .instance-card strong { display: block; font-size: 11px; }
+    .instance-card small { display: block; margin-top: 2px; color: var(--faint); font: 9px var(--mono); }
+    .status-pill { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--accent-line); border-radius: 999px; padding: 2px 6px; color: var(--accent); background: var(--accent-soft); font-size: 8.5px; font-weight: 700; white-space: nowrap; }
+    .status-pill i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+    .side-nav { padding: 0 10px; }
+    .side-label { margin: 13px 8px 5px; color: var(--faint); font-size: 8px; font-weight: 750; letter-spacing: 0.14em; text-transform: uppercase; }
+    .nav-item { width: 100%; height: 34px; display: flex; align-items: center; gap: 9px; border: 0; border-radius: 7px; padding: 0 9px; color: var(--muted); background: transparent; text-align: left; font-size: 10.5px; }
+    .nav-item .icon { width: 15px; height: 15px; }
+    .nav-item:hover { color: var(--text-soft); background: var(--hover); }
+    .nav-item.active { color: var(--accent); background: var(--selected); font-weight: 650; }
+    .nav-item .nav-badge { margin-left: auto; border-radius: 999px; padding: 1px 5px; color: var(--accent); background: var(--accent-soft); font: 7.5px var(--mono); }
+    .side-note { margin: auto 12px 14px; border-top: 1px solid var(--line); padding-top: 12px; }
+    .side-note strong { display: block; font-size: 9.5px; color: var(--text-soft); }
+    .side-note code { display: block; margin-top: 5px; color: var(--accent); font: 8.5px var(--mono); }
+    .side-note span { display: block; margin-top: 5px; color: var(--faint); font-size: 8.5px; }
+
+    .main { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 14px; overflow: hidden; padding: 22px 24px 18px; }
+    .page-head { flex: 0 0 auto; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+    .page-title-line { display: flex; align-items: center; gap: 10px; }
+    .page-title-line h2 { margin: 0; font-size: 25px; line-height: 1.15; letter-spacing: -0.045em; }
+    .page-sub { max-width: 720px; margin: 6px 0 0; color: var(--muted); font-size: 10.5px; }
+    .live-pill { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--accent-line); border-radius: 999px; padding: 3px 8px; color: var(--accent); background: var(--accent-soft); font-size: 9px; font-weight: 700; }
+    .live-pill i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 3px rgb(84 192 145 / 10%); }
+    .page-actions { display: flex; align-items: center; gap: 8px; padding-top: 2px; }
+    .btn { height: 34px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; border: 1px solid var(--line-strong); border-radius: 8px; padding: 0 12px; color: var(--text-soft); background: var(--panel); font-size: 10.5px; font-weight: 650; white-space: nowrap; }
+    .btn:hover { color: var(--text); border-color: #536171; background: var(--surface); }
+    .btn.primary { border-color: #6fcba7; color: #06120c; background: var(--accent); box-shadow: 0 7px 18px rgb(84 192 145 / 16%); }
+    .btn.primary:hover { background: var(--accent-strong); }
+    .btn .icon { width: 14px; height: 14px; }
+
+    .summary-grid { flex: 0 0 auto; display: grid; grid-template-columns: 1.1fr 0.9fr 0.9fr; gap: 10px; }
+    .summary-card { min-width: 0; height: 74px; display: flex; align-items: center; gap: 11px; border: 1px solid var(--line); border-radius: 10px; padding: 11px 12px; background: linear-gradient(145deg, #151b23, #111820); }
+    .summary-icon { width: 34px; height: 34px; flex: 0 0 auto; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 9px; color: var(--muted); background: var(--surface-soft); }
+    .summary-icon.accent { border-color: var(--accent-line); color: var(--accent); background: var(--accent-soft); }
+    .summary-copy { min-width: 0; flex: 1; }
+    .summary-copy > span { display: block; color: var(--faint); font-size: 8.5px; letter-spacing: 0.04em; }
+    .summary-copy strong { display: block; margin-top: 2px; font-size: 11.5px; }
+    .summary-copy small { display: block; margin-top: 3px; overflow: hidden; color: var(--muted); font: 8.5px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+    .summary-state { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px; color: var(--accent); font-size: 8.5px; font-weight: 700; }
+    .summary-state i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+    .switch { width: 30px; height: 17px; position: relative; border: 1px solid rgb(84 192 145 / 36%); border-radius: 99px; background: var(--accent); }
+    .switch::after { position: absolute; top: 2px; right: 2px; width: 11px; height: 11px; border-radius: 50%; background: #06120c; content: ""; }
+
+    .workspace-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px minmax(0, 1fr) 292px; gap: 14px; }
+    .panel { min-width: 0; min-height: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: 0 12px 28px rgb(0 0 0 / 14%); }
+
+    .rules-panel { display: grid; grid-template-rows: 44px 42px 34px minmax(0, 1fr) 30px; overflow: hidden; }
+    .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--line); padding: 0 12px; background: #131a22; }
+    .panel-head h3 { margin: 0; font-size: 11px; }
+    .panel-head .count { color: var(--faint); font: 8px var(--mono); }
+    .mini-add { width: 24px; height: 24px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 6px; color: var(--accent); background: var(--accent-soft); font-size: 15px; }
+    .search-box { display: flex; align-items: center; gap: 7px; margin: 8px 10px 0; border: 1px solid var(--line); border-radius: 7px; padding: 0 8px; color: var(--faint); background: var(--input); font-size: 9px; }
+    .search-box input { width: 100%; height: 27px; border: 0; outline: 0; color: var(--text-soft); background: transparent; font-size: 9px; }
+    .rule-filters { display: flex; align-items: center; gap: 5px; padding: 7px 10px 0; }
+    .filter-chip { height: 23px; border: 1px solid transparent; border-radius: 999px; padding: 0 7px; color: var(--faint); background: transparent; font-size: 8px; }
+    .filter-chip.active { border-color: var(--accent-line); color: var(--accent); background: var(--accent-soft); }
+    .rule-list { min-height: 0; overflow: hidden; padding: 6px 8px 8px; }
+    .rule-item { width: 100%; display: grid; grid-template-columns: 7px minmax(0, 1fr) auto; align-items: center; gap: 8px; border: 1px solid transparent; border-radius: 8px; padding: 8px; color: var(--text-soft); background: transparent; text-align: left; }
+    .rule-item + .rule-item { margin-top: 2px; }
+    .rule-item:hover { background: var(--hover); }
+    .rule-item.active { border-color: var(--accent-line); background: var(--selected); }
+    .rule-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+    .rule-item.disabled .rule-dot { background: var(--faint); }
+    .rule-main { min-width: 0; }
+    .rule-main strong { display: block; overflow: hidden; font-size: 9.5px; text-overflow: ellipsis; white-space: nowrap; }
+    .rule-line { display: flex; align-items: center; gap: 5px; margin-top: 4px; }
+    .method { border-radius: 4px; padding: 1px 4px; color: var(--info); background: var(--info-soft); font: 7px var(--mono); font-weight: 700; }
+    .method.post { color: #d6a7ff; background: rgb(182 162 255 / 10%); }
+    .rule-line code { overflow: hidden; color: var(--faint); font: 7.5px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+    .rule-code { color: var(--accent); font: 8px var(--mono); }
+    .rule-item.disabled .rule-code { color: var(--warning); }
+    .rules-foot { display: flex; align-items: center; gap: 5px; border-top: 1px solid var(--line); padding: 0 12px; color: var(--faint); font-size: 7.5px; }
+    .rules-foot i { width: 4px; height: 4px; border-radius: 50%; background: var(--accent); }
+
+    .editor-panel { display: grid; grid-template-rows: 54px auto auto minmax(0, 1fr) 46px; overflow: hidden; }
+    .editor-head { display: flex; align-items: center; gap: 9px; border-bottom: 1px solid var(--line); padding: 0 14px; background: #131a22; }
+    .editor-title { min-width: 0; flex: 1; }
+    .editor-title strong { display: block; font-size: 11.5px; }
+    .editor-title span { display: block; margin-top: 2px; color: var(--faint); font: 8px var(--mono); }
+    .editor-head .status-pill { font-size: 8px; }
+    .editor-tools { display: flex; align-items: center; gap: 5px; margin-left: 6px; }
+    .subtle-button { height: 25px; border: 1px solid var(--line); border-radius: 6px; padding: 0 7px; color: var(--muted); background: var(--surface-soft); font-size: 8px; }
+    .subtle-button:hover { color: var(--text); background: var(--surface); }
+    .field-section { border-bottom: 1px solid var(--line); padding: 11px 14px 12px; }
+    .section-label { display: flex; align-items: center; gap: 7px; margin-bottom: 8px; color: var(--faint); font-size: 8px; font-weight: 750; letter-spacing: 0.08em; text-transform: uppercase; }
+    .section-label i { width: 4px; height: 4px; border-radius: 50%; background: var(--accent); }
+    .field-grid { display: grid; grid-template-columns: 90px minmax(0, 1fr) 86px 96px; gap: 8px; }
+    .field-grid.response { grid-template-columns: 86px 96px minmax(0, 1fr); }
+    .field label { display: block; margin-bottom: 4px; color: var(--faint); font-size: 7.5px; }
+    .control { width: 100%; height: 29px; border: 1px solid var(--line); border-radius: 6px; padding: 0 8px; color: var(--text-soft); background: var(--input); font: 9px var(--mono); outline: none; }
+    .control:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgb(84 192 145 / 10%); }
+    .control.path { font-size: 9px; }
+    .match-note { height: 29px; display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 8px; }
+    .match-note i { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+
+    .body-section { min-height: 0; display: grid; grid-template-rows: 32px minmax(0, 1fr); padding: 9px 14px 11px; }
+    .body-tabs { display: flex; align-items: center; gap: 12px; }
+    .body-tab { height: 30px; position: relative; border: 0; padding: 0; color: var(--faint); background: transparent; font-size: 8.5px; }
+    .body-tab.active { color: var(--text-soft); }
+    .body-tab.active::after { position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; border-radius: 2px 2px 0 0; background: var(--accent); content: ""; }
+    .body-tab span { margin-left: 4px; color: var(--accent); font: 7px var(--mono); }
+    .body-tools { margin-left: auto; display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 7.5px; }
+    .body-tools .valid { color: var(--accent); }
+    .code-editor { min-height: 0; display: grid; grid-template-columns: 33px minmax(0, 1fr); overflow: hidden; border: 1px solid var(--line); border-radius: 7px; background: #080d13; }
+    .gutter { border-right: 1px solid rgb(255 255 255 / 4%); padding-top: 10px; color: #424d5a; background: #0b1118; font: 9px/1.85 var(--mono); text-align: right; }
+    .gutter span { display: block; padding-right: 9px; }
+    .code { margin: 0; padding: 10px 12px; color: #c9d1d9; font: 9px/1.85 var(--mono); white-space: pre; }
+    .k { color: #79c0ff; }
+    .s { color: #7ee2b8; }
+    .n { color: #f2cc60; }
+    .p { color: #8b949e; }
+    .b { color: #d2a8ff; }
+    .editor-foot { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding: 0 14px; background: #10171f; }
+    .editor-foot .valid-state { display: flex; align-items: center; gap: 5px; color: var(--accent); font-size: 8px; }
+    .editor-foot .valid-state i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+    .editor-foot .spacer { flex: 1; }
+
+    .right-stack { min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+    .side-card { flex: 0 0 auto; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); box-shadow: 0 10px 24px rgb(0 0 0 / 12%); }
+    .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 13px 0; }
+    .card-head h3 { margin: 0; font-size: 11.5px; letter-spacing: -0.015em; }
+    .card-head .card-sub { color: var(--faint); font-size: 8px; }
+    .text-link { border: 0; padding: 0; color: var(--accent); background: transparent; font-size: 8px; font-weight: 650; }
+    .test-card { height: 236px; padding-bottom: 12px; }
+    .test-hit { margin: 9px 12px 0; display: flex; align-items: center; gap: 7px; border: 1px solid var(--accent-line); border-radius: 7px; padding: 6px 8px; color: var(--accent); background: var(--accent-soft); font-size: 8px; }
+    .test-hit i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+    .test-hit span { flex: 1; }
+    .test-hit code { color: var(--accent-strong); font: 7.5px var(--mono); }
+    .test-request { margin: 8px 12px 0; border: 1px solid var(--line); border-radius: 7px; padding: 8px; background: var(--input); }
+    .test-line { display: flex; align-items: center; gap: 6px; }
+    .test-line code { overflow: hidden; color: var(--text-soft); font: 8px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+    .test-body { margin-top: 6px; color: var(--faint); font: 7px/1.55 var(--mono); white-space: pre-wrap; }
+    .test-response { margin: 8px 12px 0; border: 1px solid var(--line); border-radius: 7px; padding: 7px 8px; background: #0a1016; }
+    .test-response-head { display: flex; align-items: center; gap: 6px; color: var(--accent); font-size: 7.5px; }
+    .test-response-head span { flex: 1; color: var(--faint); }
+    .test-response pre { margin: 5px 0 0; color: var(--text-soft); font: 7.5px/1.6 var(--mono); white-space: pre-wrap; }
+    .test-actions { display: grid; grid-template-columns: 1fr auto; gap: 7px; margin: 9px 12px 0; }
+    .test-actions .btn { height: 30px; padding: 0 9px; font-size: 9px; }
+
+    .hits-card { height: 258px; padding-bottom: 10px; }
+    .hit-list { margin: 8px 12px 0; display: grid; gap: 1px; }
+    .hit-row { display: grid; grid-template-columns: 43px 24px minmax(0, 1fr) auto; align-items: center; gap: 5px; height: 35px; border-bottom: 1px solid rgb(255 255 255 / 3%); }
+    .hit-row:last-child { border-bottom: 0; }
+    .hit-time { color: var(--faint); font: 7px var(--mono); }
+    .hit-row .method { justify-self: start; }
+    .hit-path { overflow: hidden; color: var(--text-soft); font: 7.5px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+    .hit-result { display: flex; align-items: center; gap: 4px; }
+    .hit-result code { color: var(--accent); font: 7.5px var(--mono); }
+    .mock-badge { border-radius: 3px; padding: 1px 3px; color: var(--accent); background: var(--accent-soft); font: 6px var(--mono); letter-spacing: 0.05em; }
+    .hits-foot { display: flex; align-items: center; gap: 5px; margin: 8px 13px 0; color: var(--faint); font-size: 7.5px; }
+    .hits-foot i { width: 4px; height: 4px; border-radius: 50%; background: var(--accent); }
+
+    .tip-card { flex: 1 1 auto; min-height: 106px; padding: 12px 13px; background: linear-gradient(145deg, #131e27, #10171f); }
+    .tip-icon { width: 28px; height: 28px; display: grid; place-items: center; border: 1px solid var(--accent-line); border-radius: 8px; color: var(--accent); background: var(--accent-soft); }
+    .tip-card strong { display: block; margin-top: 9px; font-size: 9.5px; }
+    .tip-card p { margin: 4px 0 0; color: var(--muted); font-size: 8px; line-height: 1.5; }
+    .tip-card button { margin-top: 8px; border: 0; padding: 0; color: var(--accent); background: transparent; font-size: 8px; font-weight: 700; }
+
+    .statusbar { display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--line); padding: 0 14px; color: var(--faint); background: #0b1118; font: 8.5px var(--mono); }
+    .statusbar .status-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+    .statusbar .spacer { flex: 1; }
+    .statusbar b { color: var(--text-soft); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute">
+    <symbol id="i-grid" viewBox="0 0 24 24"><path d="M5 4h6v6H5zM15 4h6v6h-6zM5 14h6v6H5zM15 14h6v6h-6z"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M14 5l-4 14"/></symbol>
+    <symbol id="i-device" viewBox="0 0 24 24"><rect x="7" y="2.8" width="10" height="18.4" rx="2"/><path d="M10 5h4M11 18.5h2"/></symbol>
+    <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2-6 4 12 2-6h6"/></symbol>
+    <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="7" ry="2.5"/><path d="M5 5.5v6c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-6M5 11.5v6c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-6"/></symbol>
+    <symbol id="i-package" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21 4 16.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></symbol>
+    <symbol id="i-tool" viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 1-5.2 5.2L5 16l3 3 4.5-4.5a4 4 0 0 1 5.2-5.2l-2.3 2.3-1.6-1.6 2.3-2.3Z"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16M9 5v4M15 15v4"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m16.5 16.5 4 4"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5M6.1 8.5A7 7 0 0 1 19 12M17.9 15.5A7 7 0 0 1 5 12"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7z"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="m4 12 16-8-5 16-4-6zM11 14 20 4"/></symbol>
+  </svg>
+
+  <div class="app">
+    <header class="titlebar">
+      <div class="brand">
+        <div class="brand-mark">LF</div>
+        <div class="brand-copy"><strong>Local Forwarder</strong><span>LOCAL WORKSPACE</span></div>
+        <button class="env-toggle"><span class="dot"></span>本地测试<span class="meta">8080</span><svg class="icon icon-sm"><use href="#i-chevron"/></svg></button>
+      </div>
+      <div class="cmdbar"><svg class="icon icon-sm"><use href="#i-search"/></svg><span>搜索环境、页面或命令</span><kbd>⌘</kbd><kbd>K</kbd></div>
+      <div class="title-actions">
+        <button class="icon-button"><svg class="icon"><use href="#i-refresh"/></svg></button>
+        <button class="icon-button"><svg class="icon"><use href="#i-sun"/></svg></button>
+        <div class="avatar">林</div>
+      </div>
+    </header>
+
+    <div class="shell">
+      <nav class="rail" aria-label="工作区">
+        <button class="rail-button active"><svg class="icon"><use href="#i-grid"/></svg><span>运行</span></button>
+        <button class="rail-button"><svg class="icon"><use href="#i-db"/></svg><span>数据</span></button>
+        <button class="rail-button"><svg class="icon"><use href="#i-package"/></svg><span>构建</span></button>
+        <button class="rail-button"><svg class="icon"><use href="#i-tool"/></svg><span>工具</span></button>
+        <div class="rail-spacer"></div>
+        <div class="rail-rule"></div>
+        <button class="rail-button"><svg class="icon"><use href="#i-settings"/></svg><span>设置</span></button>
+      </nav>
+
+      <aside class="sidebar">
+        <div class="side-head">
+          <p class="eyebrow">Runtime</p>
+          <h1>运行</h1>
+          <p>环境、请求与本地模拟</p>
+        </div>
+        <div class="instance-card">
+          <div class="instance-icon"><svg class="icon"><use href="#i-device"/></svg></div>
+          <div><strong>本地测试</strong><small>127.0.0.1:8080</small></div>
+          <span class="status-pill"><i></i>运行中</span>
+        </div>
+        <div class="side-nav">
+          <div class="side-label">工作区</div>
+          <button class="nav-item"><svg class="icon"><use href="#i-grid"/></svg>工作台</button>
+          <button class="nav-item"><svg class="icon"><use href="#i-code"/></svg>请求调试</button>
+          <button class="nav-item"><svg class="icon"><use href="#i-device"/></svg>H5 联调</button>
+          <button class="nav-item active"><svg class="icon"><use href="#i-pulse"/></svg>Mock 数据<span class="nav-badge">NEW</span></button>
+          <button class="nav-item"><svg class="icon"><use href="#i-pulse"/></svg>活动</button>
+          <div class="side-label">资源</div>
+          <button class="nav-item"><svg class="icon"><use href="#i-package"/></svg>资源构建</button>
+          <button class="nav-item"><svg class="icon"><use href="#i-pulse"/></svg>任务记录</button>
+        </div>
+        <div class="side-note">
+          <strong>Mock 状态</strong>
+          <code>5 条规则 · 3 条启用</code>
+          <span>今日命中 128 次 · 规则即时生效</span>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="page-head">
+          <div>
+            <p class="eyebrow">Runtime · Mock Data</p>
+            <div class="page-title-line"><h2>Mock 数据</h2><span class="live-pill"><i></i>Mock 已启用</span></div>
+            <p class="page-sub">按请求方法和路径命中本地规则；命中后不访问上游，保存规则立即生效，适合切换页面数据和异常状态。</p>
+          </div>
+          <div class="page-actions">
+            <button class="btn"><svg class="icon"><use href="#i-copy"/></svg>导入规则</button>
+            <button class="btn primary"><svg class="icon"><use href="#i-plus"/></svg>新建 Mock</button>
+          </div>
+        </header>
+
+        <section class="summary-grid" aria-label="Mock 状态">
+          <article class="summary-card">
+            <div class="summary-icon"><svg class="icon"><use href="#i-device"/></svg></div>
+            <div class="summary-copy"><span>当前环境</span><strong>本地测试</strong><small>http://127.0.0.1:8080/</small></div>
+            <span class="summary-state"><i></i>运行中</span>
+          </article>
+          <article class="summary-card">
+            <div class="summary-icon accent"><svg class="icon"><use href="#i-pulse"/></svg></div>
+            <div class="summary-copy"><span>规则状态</span><strong>3 条启用 · 2 条停用</strong><small>按列表顺序匹配，首条命中生效</small></div>
+            <span class="summary-state"><i></i>即时生效</span>
+          </article>
+          <article class="summary-card">
+            <div class="summary-icon accent"><svg class="icon"><use href="#i-refresh"/></svg></div>
+            <div class="summary-copy"><span>今日命中</span><strong>128 次</strong><small>最后命中 12 秒前</small></div>
+          </article>
+        </section>
+
+        <div class="workspace-grid">
+          <section class="panel rules-panel">
+            <div class="panel-head"><h3>规则列表</h3><span class="count">5 RULES</span><button class="mini-add">+</button></div>
+            <div class="search-box"><svg class="icon icon-sm"><use href="#i-search"/></svg><input value="输入路径或名称" /></div>
+            <div class="rule-filters"><button class="filter-chip active">全部 5</button><button class="filter-chip">启用 3</button><button class="filter-chip">停用 2</button></div>
+            <div class="rule-list">
+              <button class="rule-item active"><span class="rule-dot"></span><span class="rule-main"><strong>登录成功</strong><span class="rule-line"><span class="method post">POST</span><code>/api/login</code></span></span><span class="rule-code">200</span></button>
+              <button class="rule-item"><span class="rule-dot"></span><span class="rule-main"><strong>账户详情</strong><span class="rule-line"><span class="method">GET</span><code>/api/account/detail</code></span></span><span class="rule-code">200</span></button>
+              <button class="rule-item"><span class="rule-dot"></span><span class="rule-main"><strong>产品列表</strong><span class="rule-line"><span class="method">GET</span><code>/api/products</code></span></span><span class="rule-code">200</span></button>
+              <button class="rule-item disabled"><span class="rule-dot"></span><span class="rule-main"><strong>下单失败</strong><span class="rule-line"><span class="method post">POST</span><code>/api/order</code></span></span><span class="rule-code">500</span></button>
+              <button class="rule-item disabled"><span class="rule-dot"></span><span class="rule-main"><strong>慢请求模拟</strong><span class="rule-line"><span class="method">GET</span><code>/api/products</code></span></span><span class="rule-code">3s</span></button>
+            </div>
+            <div class="rules-foot"><i></i>按从上到下匹配 · 第一条命中生效</div>
+          </section>
+
+          <section class="panel editor-panel">
+            <div class="editor-head">
+              <div class="editor-title"><strong>登录成功</strong><span>MOCK-001 · 最后修改 2 分钟前</span></div>
+              <span class="status-pill"><i></i>已启用</span>
+              <div class="editor-tools"><button class="subtle-button">复制</button><button class="subtle-button">删除</button></div>
+            </div>
+
+            <div class="field-section">
+              <div class="section-label"><i></i>请求匹配</div>
+              <div class="field-grid">
+                <div class="field"><label>方法</label><select class="control"><option>POST</option><option>GET</option><option>PUT</option><option>DELETE</option><option>任意方法</option></select></div>
+                <div class="field"><label>路径</label><input class="control path" value="/api/login" /></div>
+                <div class="field"><label>优先级</label><input class="control" value="1" /></div>
+                <div class="field"><label>匹配方式</label><div class="match-note"><i></i>精确匹配</div></div>
+              </div>
+            </div>
+
+            <div class="field-section">
+              <div class="section-label"><i></i>返回响应</div>
+              <div class="field-grid response">
+                <div class="field"><label>状态码</label><input class="control" value="200" /></div>
+                <div class="field"><label>延迟</label><input class="control" value="600 ms" /></div>
+                <div class="field"><label>Content-Type</label><input class="control" value="application/json" /></div>
+              </div>
+            </div>
+
+            <div class="body-section">
+              <div class="body-tabs"><button class="body-tab active">响应体 <span>JSON</span></button><button class="body-tab">响应头</button><span class="body-tools"><span class="valid">✓ JSON 有效</span><span>232 B</span></span></div>
+              <div class="code-editor">
+                <div class="gutter"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span><span>9</span></div>
+                <pre class="code"><span class="p">{</span>
+  <span class="k">"ErrorNo"</span><span class="p">:</span> <span class="s">"0"</span><span class="p">,</span>
+  <span class="k">"ACTION"</span><span class="p">:</span> <span class="s">"100"</span><span class="p">,</span>
+  <span class="k">"TOKEN"</span><span class="p">:</span> <span class="s">"mock-token"</span><span class="p">,</span>
+  <span class="k">"CUSTOMER"</span><span class="p">:</span> <span class="s">"林先生"</span><span class="p">,</span>
+  <span class="k">"BRANCH"</span><span class="p">:</span> <span class="s">"杭州分行"</span><span class="p">,</span>
+  <span class="k">"ACCOUNT_COUNT"</span><span class="p">:</span> <span class="n">4</span><span class="p">,</span>
+  <span class="k">"SHOW_TIP"</span><span class="p">:</span> <span class="b">true</span>
+<span class="p">}</span></pre>
+              </div>
+            </div>
+
+            <div class="editor-foot"><span class="valid-state"><i></i>规则已保存 · 修改后即时生效</span><span class="spacer"></span><button class="subtle-button">格式化</button><button class="btn primary" style="height:30px;font-size:9px;">保存规则</button></div>
+          </section>
+
+          <aside class="right-stack">
+            <section class="side-card test-card">
+              <div class="card-head"><h3>规则测试</h3><span class="card-sub">当前环境</span></div>
+              <div class="test-hit"><i></i><span>命中当前规则</span><code>MOCK-001</code></div>
+              <div class="test-request"><div class="test-line"><span class="method post">POST</span><code>http://127.0.0.1:8080/api/login</code></div><div class="test-body">{"USERCODE":"demo","PASSWORD":"••••••"}</div></div>
+              <div class="test-response"><div class="test-response-head">200 OK<span>8ms · mock</span></div><pre>{"ErrorNo":"0","ACTION":"100","TOKEN":"mock-token"}</pre></div>
+              <div class="test-actions"><button class="btn primary"><svg class="icon icon-sm"><use href="#i-send"/></svg>发送测试</button><button class="btn"><svg class="icon icon-sm"><use href="#i-copy"/></svg></button></div>
+            </section>
+
+            <section class="side-card hits-card">
+              <div class="card-head"><h3>最近命中</h3><span class="card-sub">今日 128 次</span></div>
+              <div class="hit-list">
+                <div class="hit-row"><span class="hit-time">12:08:42</span><span class="method post">POST</span><span class="hit-path">/api/login</span><span class="hit-result"><code>200</code><span class="mock-badge">MOCK</span></span></div>
+                <div class="hit-row"><span class="hit-time">12:08:35</span><span class="method">GET</span><span class="hit-path">/api/account/detail</span><span class="hit-result"><code>200</code><span class="mock-badge">MOCK</span></span></div>
+                <div class="hit-row"><span class="hit-time">12:08:21</span><span class="method">GET</span><span class="hit-path">/api/products</span><span class="hit-result"><code>200</code><span class="mock-badge">MOCK</span></span></div>
+                <div class="hit-row"><span class="hit-time">12:07:59</span><span class="method post">POST</span><span class="hit-path">/api/login</span><span class="hit-result"><code>200</code><span class="mock-badge">MOCK</span></span></div>
+              </div>
+              <div class="hits-foot"><i></i>活动日志会同步标记 Mock 命中</div>
+            </section>
+
+            <section class="side-card tip-card">
+              <div class="tip-icon"><svg class="icon"><use href="#i-copy"/></svg></div>
+              <strong>从请求日志创建</strong>
+              <p>在活动日志中找到真实响应，点击“保存为 Mock”即可生成一条规则。</p>
+              <button>打开活动日志 →</button>
+            </section>
+          </aside>
+        </div>
+      </main>
+    </div>
+
+    <footer class="statusbar">
+      <span class="status-dot"></span><b>本地测试</b><span>127.0.0.1:8080</span><span class="spacer"></span><span>Mock 5 rules · 3 active</span><span>今日命中 128</span><span>Local Forwarder v2.1.17</span>
+    </footer>
+  </div>
+</body>
+</html>

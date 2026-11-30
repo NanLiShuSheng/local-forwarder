@@ -102,6 +102,38 @@ test("log panel supports expandable request and response details with wrapped te
   assert.match(styleSource, /\.log-detail-body[^\{]*\{[^}]*overflow-wrap:\s*anywhere/);
 });
 
+test("log detail exposes quick mock for HTTP and reqxml request logs", () => {
+  const selected: LogEntry = {
+    timestamp: "2026-09-04T00:00:00.000Z",
+    level: "info",
+    message: "POST /api/orders?from=app",
+    requestPath: "/api/orders",
+    requestParams: "POST /api/orders?from=app\n\nSKU=1",
+    statusCode: 200,
+    responseData: "{\"created\":true}",
+  };
+  const markup = renderToStaticMarkup(createElement(LogPanel, {
+    logs: [selected],
+    selected,
+    onSelect: () => undefined,
+    onClear: async () => true,
+    onFillJson: () => undefined,
+    onQuickMock: () => undefined,
+  }));
+  assert.match(markup, /快速 Mock/);
+
+  const reqxml = { ...selected, requestPath: "/reqxml" };
+  const reqxmlMarkup = renderToStaticMarkup(createElement(LogPanel, {
+    logs: [reqxml],
+    selected: reqxml,
+    onSelect: () => undefined,
+    onClear: async () => true,
+    onFillJson: () => undefined,
+    onQuickMock: () => undefined,
+  }));
+  assert.match(reqxmlMarkup, /快速 Mock/);
+});
+
 test("log panel keeps the list visible beside the selected detail", async () => {
   const [panelSource, styleSource] = await Promise.all([
     readFile("src/renderer/components/LogPanel.tsx", "utf8"),
@@ -196,7 +228,7 @@ test("log panel exposes source and parsed request detail actions", async () => {
   assert.match(styleSource, /\.log-toolbar[^\{]*\{[^}]*flex-wrap:\s*wrap/);
 });
 
-test("server-rendered log panel exposes log type filter options", async () => {
+test("server-rendered log panel exposes H5 log type filters", async () => {
   const panelSource = await readFile("src/renderer/components/LogPanel.tsx", "utf8");
   const logs: LogEntry[] = [
     { timestamp: "2026-09-04T00:00:00.000Z", level: "info", message: "reqxml", requestPath: "/reqxml" },
@@ -226,28 +258,27 @@ test("server-rendered log panel exposes log type filter options", async () => {
   assert.match(panelSource, /useState\(\(\) => readLogType\(logTypeStorage\)\)/);
   assert.match(panelSource, /persistLogTypeSelection\(nextType, logTypeStorage, setLogType\)/);
   assert.match(markup, /aria-label="日志类型"/);
-  assert.match(panelSource, /<select[^>]*className="select-control"[^>]*aria-label="日志类型"/);
-  assert.match(panelSource, /<select[^>]*className="select-control"[^>]*aria-label="日志级别"/);
-  assert.match(markup, /<option value="all">全部<\/option>/);
-  assert.match(markup, /<option value="\/reqxml"[^>]*>\/reqxml<\/option>/);
-  assert.match(markup, /<option value="\/reqreadmap">\/reqreadmap<\/option>/);
-  assert.match(markup, /<option value="\/reqlocal">\/reqlocal<\/option>/);
-  assert.match(markup, /<option value="\/reqsavemap">\/reqsavemap<\/option>/);
-  assert.match(markup, /<option value="\/reqsavefile">\/reqsavefile<\/option>/);
-  assert.match(markup, /<option value="\/reqreadfile">\/reqreadfile<\/option>/);
-  assert.doesNotMatch(markup, /<option value="\/login">\/login<\/option>/);
-  assert.doesNotMatch(markup, /<option value="\/newzt\/components\/StepBtns\/StepBtns\.html">\/newzt\/components\/StepBtns\/StepBtns\.html<\/option>/);
+  assert.match(panelSource, /<H5Select[^>]*ariaLabel="日志类型"[^>]*options=\{logTypeSelectOptions\}/);
+  assert.match(panelSource, /<H5Select[^>]*ariaLabel="日志级别"[^>]*options=\{LOG_LEVEL_OPTIONS\}/);
+  assert.match(panelSource, /\{ value: ALL_LOG_TYPES, label: "全部" \}/);
+  assert.match(panelSource, /logTypeOptions\.map\(\(option\) => \(\{ value: option, label: option \}\)\)/);
+  assert.doesNotMatch(panelSource, /<select/);
+  assert.doesNotMatch(markup, /<select/);
+  assert.match(markup, /aria-haspopup="listbox"/);
+  assert.match(markup, /aria-expanded="false"/);
 });
 
-test("log filter selects keep text clear of the dropdown arrow", async () => {
+test("log filter H5 selects keep long labels clear of the chevron", async () => {
   const [panelSource, styles] = await Promise.all([
     readFile("src/renderer/components/LogPanel.tsx", "utf8"),
     readFile("src/renderer/styles.css", "utf8"),
   ]);
 
-  assert.match(panelSource, /<select[^>]*className="select-control"[^>]*aria-label="日志类型"/);
-  assert.match(panelSource, /<select[^>]*className="select-control"[^>]*aria-label="日志级别"/);
-  assert.match(styles, /\.app-shell select\.select-control\s*\{[^}]*padding-right:\s*3[0-9]px;/);
+  assert.match(panelSource, /className="h5-select-log-type" ariaLabel="日志类型"/);
+  assert.match(panelSource, /className="h5-select-log-level" ariaLabel="日志级别"/);
+  assert.match(styles, /\.h5-select-value\s*\{[^}]*text-overflow:\s*ellipsis/);
+  assert.match(styles, /\.h5-select-chevron\s*\{[^}]*flex:\s*0 0 14px/);
+  assert.match(styles, /\.filters \.h5-select-log-type\s*\{[^}]*width:\s*132px/);
 });
 
 test("log panel initializes the log type selection from local storage", () => {
@@ -266,7 +297,8 @@ test("log panel initializes the log type selection from local storage", () => {
     onFillJson: () => undefined,
   })));
 
-  assert.match(markup, /<option value="\/reqreadmap"[^>]*selected[^>]*>\/reqreadmap<\/option>/);
+  assert.match(markup, /aria-label="日志类型"[^>]*title="\/reqreadmap"/);
+  assert.match(markup, /<span class="h5-select-value">\/reqreadmap<\/span>/);
 });
 
 test("persistLogTypeSelection updates state before saving all fixed and dynamic types", async () => {

@@ -3,9 +3,11 @@ import http, { type IncomingHttpHeaders, type IncomingMessage, type ServerRespon
 import https from "node:https";
 import path from "node:path";
 import { inflateSync, gunzipSync } from "node:zlib";
-import type { AppConfig, ForwardRule, LogEntry } from "../../shared/contracts";
+import type { AppConfig, ForwardRule, LogEntry, MockRule } from "../../shared/contracts";
 import { hasSuccessfulLoginErrorNo } from "../../shared/local-cache";
+import { isReqxmlMockPath } from "../../shared/mock-rules";
 import { decodeCachedResource, rewriteLegacyNavigationScript, type CacheResult } from "../cache/file-cache";
+import { matchMockRule, writeMockResponse } from "../mock/mock-rule";
 import type { TztCodec } from "../tcp/tzt-codec";
 import { matchRule, parseTarget, substituteVariables } from "../routing/rule-matcher";
 
@@ -38,6 +40,7 @@ export interface HttpProxyOptions {
   headStaticResponses?: boolean;
   logAllRequests?: boolean;
   rules: ForwardRule[];
+  mockRules?: MockRule[];
   localValues?: Record<string, string>;
   mapValues?: Record<string, string>;
   fileValues?: Record<string, string>;
@@ -122,6 +125,10 @@ function captureResponse(response: ServerResponse): ResponseCapture {
   responseWithOverrides.write = (...args: any[]) => { remember(args[0], args[1]); return originalWrite(...args); };
   responseWithOverrides.end = (...args: any[]) => { remember(args[0], args[1]); return originalEnd(...args); };
   return capture;
+}
+
+function cloneMockRules(rules: readonly MockRule[]): MockRule[] {
+  return rules.map((rule) => ({ ...rule, headers: { ...rule.headers } }));
 }
 
 function truncateLogDetail(value: string, totalBytes = Buffer.byteLength(value, "utf8")): string {
@@ -434,6 +441,7 @@ function writeHscommStaticNotFound(response: ServerResponse, pathname: string): 
 
 export class HttpProxy {
   private readonly options: HttpProxyOptions;
+  private mockRules: MockRule[];
   private readonly localValues: Record<string, string>;
   private readonly mapValues: Record<string, string>;
   private readonly fileValues: Record<string, string>;
@@ -444,6 +452,7 @@ export class HttpProxy {
 
   public constructor(options: HttpProxyOptions) {
     this.options = options;
+    this.mockRules = cloneMockRules(options.mockRules ?? []);
     this.localValues = asMutable(options.localValues);
     this.mapValues = asMutable(options.mapValues);
     this.fileValues = asMutable(options.fileValues);
@@ -514,6 +523,10 @@ export class HttpProxy {
     Object.assign(this.mapValues, values);
   }
 
+  public setMockRules(rules: MockRule[]): void {
+    this.mockRules = cloneMockRules(rules);
+  }
+
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const started = Date.now();
     const requestType = requestTypeFor(request);
@@ -523,6 +536,7 @@ export class HttpProxy {
     this.stats.requestCount += 1;
     let requestBody: Buffer<ArrayBufferLike> = Buffer.alloc(0);
     let statusCode = 500;
+    let matchedMock: MockRule | undefined;
     try {
       if (!isClientAllowed(request, this.options)) {
         request.resume();
@@ -576,6 +590,9 @@ export class HttpProxy {
           response.end(value);
         }
         statusCode = response.statusCode;
+      } else if ((matchedMock = matchMockRule(this.mockRules, request.method ?? "GET", url.pathname, isReqxmlMockPath(url.pathname) ? parseParams(request.url ?? "/", body) : undefined)) !== undefined) {
+        await writeMockResponse(response, request.method ?? "GET", matchedMock);
+        statusCode = matchedMock.status;
       } else if (isHscommTcpRoute(url, request.url ?? "/", body, this.options.defaultDocument)) {
         await this.handleTcp(request.url ?? "/reqxml", body, response, url.pathname === "/login", request.method ?? "GET", request.headers);
         statusCode = response.statusCode;
@@ -594,8 +611,8 @@ export class HttpProxy {
     } finally {
       const durationMs = Date.now() - started;
       this.stats.totalDurationMs += durationMs;
-      if (!longLived && responseCapture !== undefined && shouldRecordRequest(requestType, requestPath, this.options.logAllRequests)) {
-        this.options.onLog?.({ timestamp: new Date().toISOString(), level: statusCode >= 500 ? "error" : "info", message: `${request.method ?? "GET"} ${request.url ?? "/"}`, direction: "inbound", protocol: "http", statusCode, durationMs, requestType: requestType ?? "http", requestPath, requestParams: requestParamsFor(request, requestBody), responseData: responseDataFor(response, responseCapture) });
+      if (!longLived && responseCapture !== undefined && (matchedMock !== undefined || shouldRecordRequest(requestType, requestPath, this.options.logAllRequests))) {
+        this.options.onLog?.({ timestamp: new Date().toISOString(), level: statusCode >= 500 ? "error" : "info", message: `${request.method ?? "GET"} ${request.url ?? "/"}`, direction: "inbound", protocol: "http", statusCode, durationMs, requestType: requestType ?? "http", requestPath, requestParams: requestParamsFor(request, requestBody), responseData: responseDataFor(response, responseCapture), ...(matchedMock === undefined ? {} : { mockRuleId: matchedMock.id, mockRuleName: matchedMock.name }) });
       }
     }
   }

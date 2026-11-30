@@ -9,12 +9,12 @@ test("workspace pages stay mounted after their first visit so runtime results su
   assert.match(source, /const \[hasOpened, setHasOpened\] = useState\(active\)/);
   assert.match(source, /className="lf-view" hidden=\{!active\}/);
 
-  for (const route of ["workbench", "activity", "debug", "build", "jobs", "appearance", "update", "advanced"]) {
+  for (const route of ["workbench", "activity", "debug", "json", "mock", "build", "jobs", "string", "appearance", "update", "advanced"]) {
     assert.match(source, new RegExp(`<PagePane active=\\{route === "${route}"\\}>`), `missing persistent route: ${route}`);
   }
   assert.doesNotMatch(source, /EnvironmentPage|route === "environment"/);
   assert.match(source, /<PagePane active=\{isDataRoute\}>/);
-  assert.match(source, /<PagePane active=\{route === "json" \|\| route === "logs" \|\| route === "string"\}>/);
+  assert.doesNotMatch(source, /route === "logs"/);
   assert.doesNotMatch(source, /route === "debug" && <RequestPage/);
   assert.doesNotMatch(source, /route === "build" && <BuildPage/);
 });
@@ -25,8 +25,8 @@ test("the unified build workspace and request page stay mounted while other page
   assert.match(source, /<PagePane active=\{route === "debug"\}>[\s\S]*?<RequestPage config=\{config\} active=\{route === "debug"\}/);
   assert.match(source, /<PagePane active=\{route === "build"\}>[\s\S]*?<BuildPage onCreateTask=\{createBuildTask\}/);
   assert.match(source, /<KeepAlivePane active=\{route === "json"\}><JsonPreviewPage/);
-  assert.match(source, /<KeepAlivePane active=\{route === "logs"\}><LogPanel/);
   assert.match(source, /<KeepAlivePane active=\{route === "string"\}><StringToolPage config=\{config\} \/><\/KeepAlivePane>/);
+  assert.match(source, /<KeepAlivePane active=\{route === "compare"\}><ResponseComparePage/);
   assert.doesNotMatch(source, /<DecryptionPage/);
 });
 

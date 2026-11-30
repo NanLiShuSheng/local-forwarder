@@ -147,7 +147,7 @@ test("settings pages are grouped in the redesign and legacy import is removed", 
 
 test("request debugging and the unified build workspace remain available", async () => {
   const app = await readFile("src/renderer/App.tsx", "utf8");
-  assert.deepEqual(workspaceGroups.run.items.map((item) => item.route), ["workbench", "debug", "activity"]);
+  assert.deepEqual(workspaceGroups.run.items.map((item) => item.route), ["workbench", "debug", "activity", "json", "mock"]);
   assert.deepEqual(workspaceGroups.build.items.map((item) => item.route), ["build", "jobs"]);
   assert.match(app, /<BuildPage onCreateTask=\{createBuildTask\}/);
   assert.match(app, /onSendRequest/);

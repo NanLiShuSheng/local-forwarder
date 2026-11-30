@@ -24,6 +24,7 @@ test("compiled sandbox preload has no runtime dependency on shared contracts", (
   assert.match(preload, /decryptDirectory/);
   assert.match(preload, /onDecryptionProgress/);
   assert.match(preload, /sendRequest/);
+  assert.match(preload, /compareRequests/);
   assert.match(preload, /getMapValues/);
   assert.match(preload, /saveMapValues/);
   assert.match(preload, /getFileValues/);
@@ -31,6 +32,7 @@ test("compiled sandbox preload has no runtime dependency on shared contracts", (
   assert.match(preload, /deleteFileValue/);
   assert.match(preload, /clearFileValues/);
   assert.match(preload, /clearLogs/);
+  assert.match(preload, /trackUsageEvent/);
   assert.match(preload, /getAppVersion/);
   assert.match(preload, /getUpdateState/);
   assert.match(preload, /checkForUpdates/);

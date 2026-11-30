@@ -9,6 +9,40 @@ export interface ForwardRule {
   enabled: boolean;
 }
 
+export type MockRuleMethod = "*" | "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+export type MockRuleMatchType = "exact" | "prefix";
+
+export interface MockRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  method: MockRuleMethod;
+  match: string;
+  matchType?: MockRuleMatchType;
+  reqxmlAction?: string;
+  reqxmlServiceId?: string;
+  requestParams?: string;
+  status: number;
+  delayMs: number;
+  headers: Record<string, string>;
+  body: string;
+}
+
+export interface MockTestRequest {
+  method: Exclude<MockRuleMethod, "*">;
+  path: string;
+  body?: string;
+}
+
+export interface MockTestResponse extends OperationResult {
+  statusCode?: number;
+  statusMessage?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  durationMs?: number;
+  hitMock?: boolean;
+}
+
 export interface ManualRequestConfig {
   host: string;
   port: number;
@@ -22,6 +56,42 @@ export interface ManualRequestResponse extends OperationResult {
   body?: string;
   durationMs?: number;
   loginSuccess?: boolean;
+}
+
+export interface ResponseCompareRequest {
+  aAddress: string;
+  bAddress: string;
+  paramsText: string;
+}
+
+export interface ResponseCompareTarget {
+  address: string;
+  host: string;
+  port: number;
+  transport: "tzt" | "http";
+}
+
+export interface ResponseCompareSide {
+  ok: boolean;
+  target: ResponseCompareTarget;
+  statusCode?: number;
+  statusMessage?: string;
+  headers: Record<string, string>;
+  body: string;
+  bodyBytes: number;
+  durationMs?: number;
+  error?: string;
+}
+
+export interface ResponseCompareResult extends OperationResult {
+  request?: {
+    method: "POST";
+    path: "/reqxml";
+    paramsText: string;
+  };
+  a?: ResponseCompareSide;
+  b?: ResponseCompareSide;
+  durationMs?: number;
 }
 
 export type StringToolOperation = "replace" | "remove" | "uppercase" | "lowercase" | "url-encode" | "url-decode" | "json-format";
@@ -72,6 +142,7 @@ export interface AppConfig {
   };
   request?: ManualRequestConfig;
   stringTool?: StringToolConfig;
+  mockRules?: MockRule[];
   legacy?: LegacyData;
 }
 
@@ -93,6 +164,8 @@ export interface LogEntry {
   requestPath?: string;
   requestParams?: string;
   responseData?: string;
+  mockRuleId?: string;
+  mockRuleName?: string;
 }
 
 export interface RuntimeStatus {
@@ -123,6 +196,9 @@ export interface ProxyInstanceSummary {
   bindHost: string;
   port: number;
   target: string;
+  requestHost?: string;
+  requestPort?: number;
+  requestTransport?: "tzt" | "http";
   loginCacheCount: number;
   status: RuntimeStatus;
 }
@@ -293,6 +369,8 @@ export interface ForwarderApi {
   decryptDirectory(inputDir: string, outputDir: string): Promise<DecryptionResult>;
   onDecryptionProgress(listener: (progress: DecryptionProgress) => void): () => void;
   sendRequest(request: ManualRequestConfig): Promise<ManualRequestResponse>;
+  compareRequests(request: ResponseCompareRequest): Promise<ResponseCompareResult>;
+  testMock(request: MockTestRequest): Promise<MockTestResponse>;
   start(id?: string): Promise<RuntimeStatus>;
   stop(id?: string): Promise<RuntimeStatus>;
   startAll(): Promise<OperationResult>;
@@ -300,6 +378,7 @@ export interface ForwarderApi {
   status(): Promise<RuntimeStatus>;
   logs(): Promise<LogEntry[]>;
   clearLogs(): Promise<OperationResult>;
+  trackUsageEvent(event: import("./usage-events").UsageFeatureEvent): Promise<boolean>;
 }
 
 export const IPC_CHANNELS = {
@@ -336,6 +415,8 @@ export const IPC_CHANNELS = {
   decryptDirectory: "decryption:run",
   decryptionProgress: "decryption:progress",
   sendRequest: "request:send",
+  compareRequests: "request:compare",
+  testMock: "mock:test",
   listProxyInstances: "proxy-instances:list",
   selectProxyInstance: "proxy-instances:select",
   createProxyInstance: "proxy-instances:create",
@@ -349,6 +430,7 @@ export const IPC_CHANNELS = {
   status: "runtime:status",
   logs: "runtime:logs",
   clearLogs: "runtime:logs:clear",
+  trackUsageEvent: "analytics:event",
 } as const;
 
 declare global {

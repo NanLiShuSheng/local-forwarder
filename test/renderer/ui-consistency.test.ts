@@ -30,7 +30,8 @@ test("interface text keeps a readable minimum size", async () => {
 test("buttons and form controls use the shared control scale", async () => {
   const styles = await readFile("src/renderer/styles.css", "utf8");
 
-  assert.match(styles, /\.app-shell button,\s*\n\.app-shell input,\s*\n\.app-shell select,\s*\n\.app-shell textarea\s*\{\s*font-size:\s*var\(--ui-font-sm\)/);
+  assert.match(styles, /\.app-shell button,\s*\n\.app-shell input,\s*\n\.app-shell textarea\s*\{\s*font-size:\s*var\(--ui-font-sm\)/);
+  assert.match(styles, /\.h5-select-trigger\s*\{[^}]*height:\s*30px[^}]*font-size:\s*var\(--ui-font-sm/);
   assert.match(styles, /app-shell input:not\(\[type="checkbox"\]\)[\s\S]*?height:\s*var\(--ui-control\)/);
   assert.match(styles, /\.app-shell :is\([\s\S]*?\.primary-button,[\s\S]*?\.local-cache-button,[\s\S]*?height:\s*var\(--ui-control\)/);
   assert.match(styles, /border-radius:\s*var\(--ui-radius\);\s*\n\s*padding:\s*0 12px;\s*\n\s*font-size:\s*var\(--ui-font-sm\)/);

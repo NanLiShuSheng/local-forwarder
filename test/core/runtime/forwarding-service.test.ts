@@ -7,7 +7,7 @@ import net from "node:net";
 import { createDefaultConfig } from "../../../src/core/config/model";
 import { ForwardingService } from "../../../src/core/runtime/forwarding-service";
 import type { TztCodec } from "../../../src/core/tcp/tzt-codec";
-import type { AppConfig, LogEntry } from "../../../src/shared/contracts";
+import type { AppConfig, LogEntry, MockRule } from "../../../src/shared/contracts";
 
 async function freePort(): Promise<number> {
   const server = net.createServer();
@@ -192,6 +192,50 @@ test("allows request-only config changes while running and rejects runtime chang
       () => service.saveConfig(runtimeChange),
       /stop the service before changing configuration/,
     );
+  } finally {
+    await service.stop();
+  }
+});
+
+test("applies mock rule changes to the running HTTP proxy without a restart", async () => {
+  const config = createDefaultConfig();
+  config.server.port = await freePort();
+  config.cache.rootDir = await mkdtemp(path.join(os.tmpdir(), "forwarder-mock-config-"));
+  const mockRule: MockRule = {
+    id: "mock-login",
+    name: "登录",
+    enabled: true,
+    method: "POST",
+    match: "/api/login",
+    status: 200,
+    delayMs: 0,
+    headers: { "content-type": "application/json" },
+    body: "{\"ErrorNo\":\"0\"}",
+  };
+  config.mockRules = [mockRule];
+  const runtimeUpdates: MockRule[][] = [];
+  const persisted: AppConfig[] = [];
+  const service = new ForwardingService({
+    config,
+    configStore: { save: async (next) => { persisted.push(structuredClone(next)); } },
+    httpFactory: () => ({
+      start: async () => ({ host: "127.0.0.1", port: config.server.port }),
+      stop: async () => undefined,
+      getStats: () => ({ requestCount: 0, successCount: 0, totalDurationMs: 0, tcpConnections: 0 }),
+      getValues: () => ({ localValues: {}, mapValues: {}, fileValues: {} }),
+      setMockRules: (rules) => { runtimeUpdates.push(structuredClone(rules)); },
+    }) as never,
+  });
+
+  try {
+    await service.start();
+    const next = service.getConfig();
+    next.mockRules = [{ ...mockRule, id: "mock-login-v2", body: "{\"ErrorNo\":\"1\"}" }];
+    await service.saveConfig(next);
+    assert.equal(service.status().state, "running");
+    assert.deepEqual(service.getConfig().mockRules, next.mockRules);
+    assert.deepEqual(runtimeUpdates.at(-1), next.mockRules);
+    assert.deepEqual(persisted.at(-1)?.mockRules, next.mockRules);
   } finally {
     await service.stop();
   }

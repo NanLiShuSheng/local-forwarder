@@ -7,6 +7,7 @@ import type {
 } from "../../shared/contracts";
 import { parseDirectoryInput } from "../../shared/directory-path";
 import { getBuildModeStorage, readBuildEncryptionMode, writeBuildEncryptionMode } from "../build-mode-preference";
+import { trackUsage } from "../usage-tracking";
 import type { BuildTask } from "./WorkspacePages";
 import { useToast } from "./ToastProvider";
 import { WorkspaceIcon } from "./WorkspaceChrome";
@@ -314,6 +315,7 @@ export function BuildPage({ onCreateTask, onUpdateTask, onOpenJobs, backfillTask
   const startEncryption = async () => {
     if (encryptBusy) return;
     if (encryptionInput === "" || encryptionOutput === "") {
+      trackUsage("build_encrypt", "failure");
       notify({ kind: "warning", message: "请先选择源目录和输出目录" });
       return;
     }
@@ -332,23 +334,27 @@ export function BuildPage({ onCreateTask, onUpdateTask, onOpenJobs, backfillTask
       const skipped = result.skippedFiles ?? 0;
       const failed = result.missingOutputFiles ?? (result.ok ? 0 : 1);
       if (result.canceled) {
+        trackUsage("build_encrypt", "canceled");
         setEncryptionProgress({ phase: "canceled", current: Math.min(total, processed + skipped), total, processedFiles: processed, skippedFiles: skipped, failedFiles: 0, startedAt, finishedAt });
         setEncryptionLogs((current) => appendLog(current, "warn", `已取消：处理 ${processed} 个，跳过 ${skipped} 个（共 ${total} 个）。`, ++logIdRef.current));
         onUpdateTask(taskId, { status: "canceled", finishedAt, totalFiles: total, processedFiles: processed, failedFiles: 0 });
         return;
       }
       if (!result.ok) {
+        trackUsage("build_encrypt", "failure");
         setEncryptionProgress({ phase: "error", current: processed, total, processedFiles: processed, skippedFiles: skipped, failedFiles: failed, startedAt, finishedAt });
         setEncryptionLogs((current) => appendLog(current, "error", result.error ?? "加密任务失败", ++logIdRef.current));
         onUpdateTask(taskId, { status: "error", finishedAt, totalFiles: total, processedFiles: processed, failedFiles: failed, error: result.error });
         notifyError(result.error ?? "加密失败", "加密失败");
         return;
       }
+      trackUsage("build_encrypt", "success");
       setEncryptionProgress({ phase: "completed", current: total, total, processedFiles: processed, skippedFiles: skipped, failedFiles: failed, startedAt, finishedAt });
       setEncryptionLogs((current) => appendLog(current, missingTone(failed), `完成：处理 ${processed} 个，跳过 ${skipped} 个${failed > 0 ? `，输出缺失 ${failed} 个` : ""}（共 ${total} 个） ${shortTime(finishedAt)}`, ++logIdRef.current));
       onUpdateTask(taskId, { status: "success", finishedAt, totalFiles: total, processedFiles: processed, failedFiles: failed });
       notify({ kind: failed > 0 ? "warning" : "success", title: failed > 0 ? "构建完成，有文件缺失" : "加密完成", message: failed > 0 ? `已处理 ${processed} 个文件，${failed} 个输出缺失；可执行全量加密补全。` : `已加密 ${processed} 个文件，跳过 ${skipped} 个。` });
     } catch (cause) {
+      trackUsage("build_encrypt", "failure");
       const finishedAt = Date.now();
       setEncryptionProgress((current) => ({ ...current, phase: "error", finishedAt }));
       setEncryptionLogs((current) => appendLog(current, "error", cause instanceof Error ? cause.message : String(cause), ++logIdRef.current));
@@ -366,9 +372,13 @@ export function BuildPage({ onCreateTask, onUpdateTask, onOpenJobs, backfillTask
     setEncryptionLogs((current) => appendLog(current, "warn", "正在取消加密任务…", ++logIdRef.current));
     try {
       const result = await window.forwarder.cancelEncryption();
-      if (!result.ok) throw new Error(result.error ?? "取消加密失败");
+      if (!result.ok) {
+        throw new Error(result.error ?? "取消加密失败");
+      }
+      trackUsage("build_cancel", "success");
       notify({ kind: "success", message: "已请求取消加密任务" });
     } catch (cause) {
+      trackUsage("build_cancel", "failure");
       setEncryptCancelling(false);
       notifyError(cause, "取消加密失败");
     }
@@ -377,6 +387,7 @@ export function BuildPage({ onCreateTask, onUpdateTask, onOpenJobs, backfillTask
   const startDecryption = async () => {
     if (decryptBusy) return;
     if (decryptionInput === "" || decryptionOutput === "") {
+      trackUsage("build_decrypt", "failure");
       notify({ kind: "warning", message: "请先选择待解密目录和还原目录" });
       return;
     }
@@ -395,12 +406,14 @@ export function BuildPage({ onCreateTask, onUpdateTask, onOpenJobs, backfillTask
       const skipped = result.skippedFiles ?? 0;
       const failed = result.failedFiles ?? 0;
       if (!result.ok) {
+        trackUsage("build_decrypt", "failure");
         setDecryptionProgress({ phase: "error", current: processed, total, processedFiles: processed, skippedFiles: skipped, failedFiles: failed || 1, startedAt, finishedAt });
         setDecryptionLogs((current) => appendLog(current, "error", result.error ?? "解密任务失败", ++logIdRef.current));
         onUpdateTask(taskId, { status: "error", finishedAt, totalFiles: total, processedFiles: processed, failedFiles: failed || 1, error: result.error });
         notifyError(result.error ?? "解密失败", "解密失败");
         return;
       }
+      trackUsage("build_decrypt", "success");
       setDecryptionFailures(result.failures ?? []);
       setDecryptionProgress({ phase: "completed", current: total, total, processedFiles: processed, skippedFiles: skipped, failedFiles: failed, startedAt, finishedAt });
       setDecryptionLogs((current) => {
@@ -411,6 +424,7 @@ export function BuildPage({ onCreateTask, onUpdateTask, onOpenJobs, backfillTask
       if (failed > 0) notify({ kind: "warning", title: "部分文件未还原", message: `成功 ${processed} 个，失败 ${failed} 个，请查看构建日志。` });
       else notify({ kind: "success", message: `已还原 ${processed} 个文件${(result.hashVerifiedFiles ?? 0) > 0 ? `，${result.hashVerifiedFiles} 个通过 SHA-256 校验` : ""}` });
     } catch (cause) {
+      trackUsage("build_decrypt", "failure");
       const finishedAt = Date.now();
       setDecryptionProgress((current) => ({ ...current, phase: "error", finishedAt }));
       setDecryptionLogs((current) => appendLog(current, "error", cause instanceof Error ? cause.message : String(cause), ++logIdRef.current));

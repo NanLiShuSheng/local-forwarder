@@ -7,13 +7,15 @@ test("app launch analytics runs once after the first window is created", async (
   const readyBlock = main.match(/app\.whenReady\(\)\.then\(\(\) => \{[\s\S]*?\n\}\);/)?.[0] ?? "";
   const activateBlock = main.match(/app\.on\("activate",[\s\S]*?\n  \}\);/)?.[0] ?? "";
 
-  assert.match(main, /import \{ getUsageAnalyticsConfig, trackAppLaunch \} from "\.\/usage-analytics";/);
+  assert.match(main, /import \{ createUsageFeatureEvent, getUsageAnalyticsConfig, trackAppLaunch, trackUsageEvent \} from "\.\/usage-analytics";/);
   assert.match(readyBlock, /createWindow\(rendererSecurityPolicy\);[\s\S]*?startBackgroundCheck\(\);[\s\S]*?trackAppLaunch\(/);
   assert.equal((readyBlock.match(/trackAppLaunch\(/g) ?? []).length, 1);
   assert.match(readyBlock, /isPackaged: app\.isPackaged/);
   assert.match(readyBlock, /isSmokeMode: smokeMode/);
   assert.match(readyBlock, /userDataPath: app\.getPath\("userData"\)/);
   assert.doesNotMatch(activateBlock, /trackAppLaunch\(/);
+  assert.match(main, /IPC_CHANNELS\.trackUsageEvent[\s\S]*?createUsageFeatureEvent\(input\)[\s\S]*?trackUsageEvent\(\{/);
+  assert.match(main, /IPC_CHANNELS\.trackUsageEvent[\s\S]*?appVersion: app\.getVersion\(\)/);
 });
 
 test("self-hosted Umami deployment keeps the dashboard private and exposes only ingestion", async () => {
@@ -38,6 +40,10 @@ test("self-hosted Umami deployment keeps the dashboard private and exposes only 
   assert.match(docs, /USAGE_ANALYTICS_WEBSITE_ID/);
   assert.match(docs, /近 30 天/);
   assert.match(docs, /count\(DISTINCT s\.distinct_id\)/);
+  assert.match(docs, /page_view/);
+  assert.match(docs, /proxy_start/);
+  assert.match(docs, /事件清单/);
+  assert.match(docs, /canceled/);
   assert.match(docs, /caddy hash-password/);
   assert.match(deployScript, /compose up -d/);
   assert.match(deployScript, /sudo -n docker info/);

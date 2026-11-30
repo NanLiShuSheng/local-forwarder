@@ -14,6 +14,7 @@ export function createDefaultConfig(): InternalConfig {
       loggingEnabled: true,
     },
     httpRules: [],
+    mockRules: [],
     tcpTargets: createDefaultForwardingTargets(),
     forwardingAddressHistory: { hq: [], jy: [], zx: [] },
     localValues: {},

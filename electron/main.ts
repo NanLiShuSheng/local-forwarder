@@ -13,12 +13,14 @@ import { ProxyWorkspaceStore } from "../src/core/runtime/proxy-workspace-store";
 import { getDecryptionPreferencesPath, getEncryptionEncoderPath, getEncryptionPreferencesPath, getPreloadPath, getRendererIndexPath } from "./paths";
 import { createRendererSecurityPolicy, type RendererSecurityPolicy } from "./security";
 import { createSaveConfigHandler, createTrustedIpcHandler, type IpcHandler } from "./ipc";
+import { runLocalMockTest } from "./mock-test";
 import { createManualRequestLogEntry, extractManualLoginValues, ManualTcpRequestBridge, sendManualRequest } from "../src/core/request/manual-request";
-import { getManualRequestConfigValidationError, isValidManualRequestConfig } from "../src/shared/validation";
+import { runResponseComparison } from "./response-compare";
+import { getManualRequestConfigValidationError, getMockTestRequestValidationError, getResponseCompareRequestValidationError, isValidManualRequestConfig, isValidMockTestRequest, isValidResponseCompareRequest } from "../src/shared/validation";
 import { createElectronUpdateAdapter, createUpdateService, type UpdateService } from "./update-service";
 import { createUpdateLifecycleGate } from "./update-lifecycle";
 import { createMacManualUpdateAdapter, createMacUpdateUrls } from "./mac-manual-update";
-import { getUsageAnalyticsConfig, trackAppLaunch } from "./usage-analytics";
+import { createUsageFeatureEvent, getUsageAnalyticsConfig, trackAppLaunch, trackUsageEvent } from "./usage-analytics";
 
 const IPC_CHANNELS = {
   getConfig: "config:get",
@@ -54,6 +56,8 @@ const IPC_CHANNELS = {
   decryptDirectory: "decryption:run",
   decryptionProgress: "decryption:progress",
   sendRequest: "request:send",
+  compareRequests: "request:compare",
+  testMock: "mock:test",
   listProxyInstances: "proxy-instances:list",
   selectProxyInstance: "proxy-instances:select",
   createProxyInstance: "proxy-instances:create",
@@ -67,6 +71,7 @@ const IPC_CHANNELS = {
   status: "runtime:status",
   logs: "runtime:logs",
   clearLogs: "runtime:logs:clear",
+  trackUsageEvent: "analytics:event",
 } as const;
 
 const OFFICIAL_WEBSITE_URL = "https://www.finbr.asia/";
@@ -407,6 +412,37 @@ function registerIpcHandlers(policy: RendererSecurityPolicy): void {
       return { ok: false, error: error instanceof Error ? error.message : "请求失败" };
     }
   });
+  registerIpcHandler(policy, IPC_CHANNELS.compareRequests, async (_event, payload) => {
+    if (!isValidResponseCompareRequest(payload)) {
+      return { ok: false, error: `Invalid comparison payload: ${getResponseCompareRequestValidationError(payload) ?? "request"}` };
+    }
+    try {
+      const timeoutMs = Math.max(1, Math.min(manager.getConfig().server.timeoutMs || 30_000, 120_000));
+      return await runResponseComparison({
+        aAddress: payload.aAddress,
+        bAddress: payload.bAddress,
+        paramsText: payload.paramsText,
+        timeoutMs,
+        dependencies: { tcpBridge: manualTcpBridge },
+      });
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : "响应对比失败" };
+    }
+  });
+  registerIpcHandler(policy, IPC_CHANNELS.testMock, async (_event, payload) => {
+    if (!isValidMockTestRequest(payload)) {
+      return { ok: false, error: `Mock 测试参数无效：${getMockTestRequestValidationError(payload) ?? "unknown field"}` };
+    }
+    const status = manager.status();
+    if (status.state !== "running") return { ok: false, error: "请先启动当前环境的代理" };
+    const config = manager.getConfig();
+    return runLocalMockTest({
+      bindHost: config.server.bindHost,
+      port: config.server.port,
+      timeoutMs: Math.max(1, Math.min(config.server.timeoutMs || 10_000, 30_000)),
+      request: payload,
+    });
+  });
   registerIpcHandler(policy, IPC_CHANNELS.start, (_event, id) => {
     if (updateInstallInProgress) throw new Error("更新安装中，请稍候");
     if (id !== undefined && (typeof id !== "string" || id.length === 0)) throw new Error("代理实例参数无效");
@@ -448,6 +484,20 @@ function registerIpcHandlers(policy: RendererSecurityPolicy): void {
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : "日志清空失败" };
     }
+  });
+  registerIpcHandler(policy, IPC_CHANNELS.trackUsageEvent, (_event, input) => {
+    const event = createUsageFeatureEvent(input);
+    if (event === undefined || !app.isPackaged || smokeMode) return false;
+    void trackUsageEvent({
+      ...getUsageAnalyticsConfig(),
+      userDataPath: app.getPath("userData"),
+      isPackaged: app.isPackaged,
+      isSmokeMode: smokeMode,
+      event,
+      appVersion: app.getVersion(),
+      locale: app.getLocale(),
+    });
+    return true;
   });
 }
 

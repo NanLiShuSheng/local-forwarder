@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Local Forwarder · 多环境响应对比</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --app-bg: #0d1117;
+      --sidebar-bg: #010409;
+      --panel: #151b23;
+      --panel-raised: #19212b;
+      --surface: #212830;
+      --surface-soft: #1a2029;
+      --input: #010409;
+      --line: #2f3742;
+      --line-strong: #3d444d;
+      --text: #f0f6fc;
+      --text-soft: #b7bdc8;
+      --muted: #949ca6;
+      --faint: #656c76;
+      --accent: #54c091;
+      --accent-strong: #7adab3;
+      --accent-soft: rgb(84 192 145 / 11%);
+      --accent-line: rgb(84 192 145 / 27%);
+      --info: #58a6ff;
+      --info-soft: rgb(88 166 255 / 11%);
+      --info-line: rgb(88 166 255 / 28%);
+      --danger: #f85149;
+      --danger-soft: rgb(248 81 73 / 10%);
+      --danger-line: rgb(248 81 73 / 25%);
+      --warning: #d29922;
+      --warning-soft: rgb(210 153 34 / 10%);
+      --warning-line: rgb(210 153 34 / 26%);
+      --purple: #bc8cff;
+      --purple-soft: rgb(188 140 255 / 10%);
+      --purple-line: rgb(188 140 255 / 25%);
+      --mono: "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; }
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: var(--app-bg);
+      color: var(--text);
+      font: 12px/1.45 var(--sans);
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    svg { display: block; }
+    .icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .icon-sm { width: 14px; height: 14px; }
+    .mono { font-family: var(--mono); }
+    .muted { color: var(--muted); }
+    .faint { color: var(--faint); }
+
+    .app {
+      width: 100vw;
+      height: 100vh;
+      min-height: 760px;
+      display: grid;
+      grid-template-rows: 54px minmax(0, 1fr) 30px;
+      overflow: hidden;
+      background:
+        radial-gradient(circle at 70% -10%, rgb(84 192 145 / 10%), transparent 34%),
+        radial-gradient(circle at 88% 16%, rgb(88 166 255 / 6%), transparent 24%),
+        var(--app-bg);
+    }
+
+    .titlebar { display: flex; align-items: center; gap: 10px; padding: 0 14px 0 10px; border-bottom: 1px solid var(--line); background: #0b1118; }
+    .brand { width: 330px; flex: 0 0 330px; display: flex; align-items: center; gap: 10px; padding-left: 4px; }
+    .brand-mark { width: 31px; height: 31px; display: grid; place-items: center; border-radius: 9px; color: #06231b; background: linear-gradient(145deg, #a2ffe3 0%, #73f1cc 48%, #57dfb5 100%); box-shadow: 0 7px 18px rgb(84 192 145 / 18%); font-size: 11px; font-weight: 900; letter-spacing: -0.04em; }
+    .brand-copy { min-width: 0; white-space: nowrap; }
+    .brand-copy strong { display: block; font-size: 12.5px; line-height: 1.2; letter-spacing: -0.01em; }
+    .brand-copy span { display: block; margin-top: 3px; color: var(--faint); font: 8px/1 var(--mono); letter-spacing: 0.13em; }
+    .env-toggle { height: 34px; display: flex; align-items: center; gap: 7px; border: 1px solid var(--line); border-radius: 8px; padding: 0 10px; color: var(--text-soft); background: var(--panel); font-size: 10.5px; white-space: nowrap; }
+    .env-toggle .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+    .env-toggle .meta { color: var(--faint); font: 9px var(--mono); }
+    .cmdbar { height: 33px; max-width: 510px; flex: 1 1 auto; display: flex; align-items: center; gap: 8px; margin: 0 auto; border: 1px solid var(--line); border-radius: 8px; padding: 0 9px; color: var(--muted); background: var(--panel); font-size: 10px; }
+    .cmdbar span { flex: 1 1 auto; }
+    kbd { min-width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); border-bottom-color: var(--line-strong); border-radius: 5px; padding: 0 4px; color: var(--faint); background: var(--surface-soft); font: 9px/1 var(--mono); }
+    .title-actions { display: flex; align-items: center; gap: 3px; }
+    .icon-button { width: 31px; height: 31px; display: grid; place-items: center; border: 0; border-radius: 8px; color: var(--muted); background: transparent; }
+    .icon-button:hover { color: var(--text); background: rgb(84 192 145 / 8%); }
+    .avatar { width: 30px; height: 30px; display: grid; place-items: center; margin-left: 4px; border: 1px solid rgb(88 166 255 / 28%); border-radius: 8px; color: var(--info); background: var(--info-soft); font-size: 10px; font-weight: 800; }
+
+    .shell { min-width: 0; min-height: 0; display: grid; grid-template-columns: 64px 220px minmax(0, 1fr); }
+    .rail { min-height: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 6px; border-right: 1px solid var(--line); background: #0b1017; }
+    .rail-button { width: 52px; height: 52px; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: 0; border-radius: 10px; color: var(--faint); background: transparent; font-size: 9px; font-weight: 650; }
+    .rail-button .icon { width: 20px; height: 20px; }
+    .rail-button.active { color: var(--accent); background: var(--accent-soft); }
+    .rail-button.active::before { position: absolute; top: 12px; bottom: 12px; left: -6px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); content: ""; }
+    .rail-spacer { flex: 1; }
+    .rail-rule { width: 26px; height: 1px; margin: 6px 0; background: var(--line); }
+
+    .sidebar { min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--sidebar-bg); }
+    .side-head { padding: 19px 18px 11px; }
+    .eyebrow { margin: 0 0 7px; color: var(--faint); font-size: 8.5px; font-weight: 750; letter-spacing: 0.16em; text-transform: uppercase; }
+    .side-head h1 { margin: 0; font-size: 19px; line-height: 1.15; letter-spacing: -0.035em; }
+    .side-head p { margin: 6px 0 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
+    .instance-card { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; align-items: center; gap: 9px; margin: 4px 10px 8px; border: 1px solid var(--line); border-radius: 10px; padding: 9px; background: linear-gradient(145deg, #121c26, #0f161f); }
+    .instance-icon { width: 30px; height: 30px; display: grid; place-items: center; border: 1px solid rgb(84 192 145 / 25%); border-radius: 8px; color: var(--accent); background: var(--accent-soft); }
+    .instance-card strong { display: block; font-size: 10.5px; }
+    .instance-card small { display: block; margin-top: 2px; color: var(--faint); font: 8.5px var(--mono); }
+    .status-pill { display: inline-flex; align-items: center; gap: 5px; border: 1px solid rgb(84 192 145 / 24%); border-radius: 999px; padding: 2px 6px; color: var(--accent); background: var(--accent-soft); font-size: 8px; font-weight: 700; white-space: nowrap; }
+    .status-pill i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+    .side-nav { padding: 0 10px; }
+    .side-label { margin: 11px 8px 5px; color: var(--faint); font-size: 8px; font-weight: 750; letter-spacing: 0.14em; text-transform: uppercase; }
+    .nav-item { width: 100%; height: 33px; display: flex; align-items: center; gap: 8px; border: 1px solid transparent; border-radius: 7px; padding: 0 9px; color: var(--muted); background: transparent; font-size: 10.5px; text-align: left; }
+    .nav-item .icon { width: 15px; height: 15px; color: var(--faint); }
+    .nav-item:hover { color: var(--text-soft); background: rgb(255 255 255 / 2.5%); }
+    .nav-item.active { border-color: var(--accent-line); color: var(--text); background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+    .nav-item.active .icon { color: var(--accent); }
+    .nav-badge { min-width: 18px; height: 17px; display: inline-flex; align-items: center; justify-content: center; margin-left: auto; border-radius: 999px; padding: 0 5px; color: var(--faint); background: var(--surface); font: 7px var(--mono); }
+    .nav-item.active .nav-badge { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--sidebar-bg)); }
+    .nav-new { margin-left: auto; border-radius: 4px; padding: 2px 5px; color: var(--accent); background: var(--accent-soft); font-size: 7px; font-weight: 800; letter-spacing: 0.05em; }
+    .side-note { margin: 11px 9px 0; border: 1px solid var(--line); border-radius: 8px; padding: 9px; color: var(--muted); background: var(--panel); font-size: 9px; line-height: 1.55; }
+    .side-note strong { display: block; margin-bottom: 3px; color: var(--text-soft); font-size: 9.5px; }
+    .side-foot { margin-top: auto; padding: 12px 18px; border-top: 1px solid var(--line); color: var(--faint); font-size: 8.5px; }
+    .side-foot b { color: var(--accent); font-weight: 650; }
+
+    .main { min-width: 0; min-height: 0; overflow: hidden; padding: 18px 22px 16px; }
+    .page-head { height: 65px; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+    .page-head h2 { display: flex; align-items: center; gap: 8px; margin: 2px 0 0; font-size: 21px; line-height: 1.1; letter-spacing: -0.035em; }
+    .page-head .eyebrow { margin-bottom: 4px; color: var(--accent); }
+    .page-head p:last-child { margin: 5px 0 0; color: var(--muted); font-size: 10px; }
+    .title-badge { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--info-line); border-radius: 999px; padding: 3px 7px; color: var(--info); background: var(--info-soft); font-size: 8px; font-weight: 750; letter-spacing: 0.03em; }
+    .page-actions { display: flex; align-items: center; gap: 7px; padding-top: 8px; }
+    .btn { height: 31px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid var(--line-strong); border-radius: 7px; padding: 0 10px; color: var(--text-soft); background: var(--panel); font-size: 10px; font-weight: 650; box-shadow: 0 1px 1px rgb(0 0 0 / 15%); }
+    .btn:hover { color: var(--text); background: var(--surface-soft); }
+    .btn.primary { border-color: var(--accent); color: #061a13; background: var(--accent); box-shadow: 0 6px 16px rgb(84 192 145 / 16%); }
+    .btn.primary:hover { background: var(--accent-strong); }
+
+    .request-card { height: 88px; display: grid; grid-template-columns: minmax(0, 1.22fr) minmax(400px, 0.9fr); gap: 12px; border: 1px solid var(--line); border-radius: 11px; padding: 12px 13px; background: linear-gradient(135deg, #131a22, var(--panel)); box-shadow: 0 10px 24px rgb(0 0 0 / 14%); }
+    .request-main { min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 8px; }
+    .request-title-line { display: flex; align-items: center; gap: 7px; min-width: 0; }
+    .request-kicker { color: var(--faint); font-size: 8px; font-weight: 750; letter-spacing: 0.12em; text-transform: uppercase; }
+    .method { height: 22px; display: inline-flex; align-items: center; border-radius: 5px; padding: 0 7px; color: #d6a7ff; background: rgb(182 162 255 / 10%); font: 700 8.5px var(--mono); }
+    .request-path { color: var(--text); font: 650 11px var(--mono); }
+    .request-id { border-radius: 5px; padding: 2px 6px; color: var(--accent); background: var(--accent-soft); font: 8.5px var(--mono); }
+    .request-sub { overflow: hidden; color: var(--muted); font: 8.5px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+    .request-sub span { color: var(--faint); }
+    .request-actions { display: flex; align-items: center; gap: 10px; color: var(--faint); font-size: 8px; }
+    .request-actions button { border: 0; padding: 0; color: var(--accent); background: transparent; font-size: 8.5px; }
+    .env-pair { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) 22px minmax(0, 1fr); align-items: center; gap: 6px; }
+    .env-select { height: 55px; display: grid; grid-template-columns: 25px minmax(0, 1fr) auto; align-items: center; gap: 7px; border: 1px solid var(--line); border-radius: 9px; padding: 0 8px; background: var(--input); }
+    .env-select.a { border-color: rgb(84 192 145 / 23%); }
+    .env-select.b { border-color: rgb(88 166 255 / 23%); }
+    .env-letter { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 7px; font: 800 9px var(--mono); }
+    .env-select.a .env-letter { color: var(--accent); background: var(--accent-soft); }
+    .env-select.b .env-letter { color: var(--info); background: var(--info-soft); }
+    .env-copy { min-width: 0; }
+    .env-copy strong { display: block; overflow: hidden; color: var(--text-soft); font-size: 9.5px; text-overflow: ellipsis; white-space: nowrap; }
+    .env-copy small { display: block; overflow: hidden; margin-top: 3px; color: var(--faint); font: 8px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+    .env-state { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+    .env-select.b .env-state { background: var(--info); box-shadow: 0 0 0 3px var(--info-soft); }
+    .swap { width: 22px; height: 22px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 50%; color: var(--faint); background: var(--surface-soft); font: 10px var(--mono); }
+
+    .summary { height: 78px; display: grid; grid-template-columns: 1.05fr 1fr 0.9fr 1.15fr; margin-top: 12px; overflow: hidden; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); box-shadow: 0 10px 24px rgb(0 0 0 / 13%); }
+    .summary-cell { min-width: 0; display: flex; flex-direction: column; justify-content: center; padding: 0 14px; border-right: 1px solid var(--line); }
+    .summary-cell:last-child { border-right: 0; }
+    .summary-label { display: flex; align-items: center; gap: 5px; color: var(--faint); font-size: 8px; font-weight: 650; letter-spacing: 0.05em; }
+    .summary-label i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+    .summary-value { display: flex; align-items: baseline; gap: 8px; margin-top: 8px; font: 650 16px var(--mono); letter-spacing: -0.03em; }
+    .summary-value .ok { color: var(--accent); }
+    .summary-value .bad { color: var(--danger); }
+    .summary-value .vs { color: var(--faint); font: 8px var(--sans); text-transform: uppercase; }
+    .summary-value .metric-small { color: var(--text-soft); font-size: 11px; }
+    .delta { margin-left: 3px; border-radius: 999px; padding: 2px 5px; font: 7.5px var(--mono); }
+    .delta.bad { color: var(--danger); background: var(--danger-soft); }
+    .delta.warn { color: var(--warning); background: var(--warning-soft); }
+    .delta.good { color: var(--accent); background: var(--accent-soft); }
+    .diff-count { color: var(--text); font-size: 20px; }
+    .diff-count em { color: var(--faint); font: 8px var(--sans); font-style: normal; }
+    .mini-legend { display: flex; flex-wrap: wrap; gap: 5px 8px; margin-top: 7px; color: var(--muted); font-size: 7.5px; }
+    .mini-legend span { display: inline-flex; align-items: center; gap: 3px; }
+    .mini-legend b { font: 700 7px var(--mono); }
+    .add-text { color: var(--accent); }
+    .remove-text { color: var(--danger); }
+    .change-text { color: var(--warning); }
+    .type-text { color: var(--purple); }
+
+    .workspace { height: calc(100% - 243px); min-height: 0; display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(360px, 0.95fr); gap: 12px; margin-top: 12px; }
+    .panel { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); box-shadow: 0 12px 28px rgb(0 0 0 / 14%); }
+    .panel-head { min-height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--line); padding: 0 12px; background: #131a22; }
+    .panel-head-copy { display: flex; align-items: baseline; gap: 7px; }
+    .panel-head h3 { margin: 0; font-size: 11px; }
+    .panel-head span { color: var(--faint); font: 8px var(--mono); }
+    .panel-head-actions { display: flex; align-items: center; gap: 5px; }
+    .text-button { border: 0; padding: 0; color: var(--accent); background: transparent; font-size: 8px; }
+
+    .diff-toolbar { height: 43px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); padding: 0 10px; }
+    .tabs { display: flex; align-items: center; gap: 2px; }
+    .tab { height: 27px; display: inline-flex; align-items: center; gap: 4px; border: 1px solid transparent; border-radius: 6px; padding: 0 7px; color: var(--faint); background: transparent; font-size: 8px; }
+    .tab.active { border-color: var(--line); color: var(--text-soft); background: var(--surface-soft); }
+    .tab b { font: 700 7px var(--mono); }
+    .tab .add-text, .tab .remove-text, .tab .change-text, .tab .type-text { font: 700 7px var(--mono); }
+    .search { height: 27px; width: 150px; display: flex; align-items: center; gap: 5px; margin-left: auto; border: 1px solid var(--line); border-radius: 6px; padding: 0 7px; color: var(--faint); background: var(--input); }
+    .search input { width: 100%; border: 0; outline: 0; color: var(--text-soft); background: transparent; font-size: 8px; }
+    .filter-button { height: 27px; display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); border-radius: 6px; padding: 0 7px; color: var(--muted); background: var(--surface-soft); font-size: 8px; }
+
+    .diff-table { min-height: 0; display: grid; grid-template-rows: 25px minmax(0, 1fr) 30px; }
+    .diff-columns, .diff-row { display: grid; grid-template-columns: minmax(185px, 1.3fr) minmax(105px, .8fr) minmax(105px, .8fr) 72px; align-items: center; column-gap: 7px; }
+    .diff-columns { border-bottom: 1px solid var(--line); padding: 0 10px; color: var(--faint); font-size: 7px; font-weight: 650; letter-spacing: 0.05em; }
+    .diff-columns span:first-child { padding-left: 18px; }
+    .diff-rows { min-height: 0; overflow: hidden; padding: 3px 6px; }
+    .diff-row { min-height: 32px; border: 1px solid transparent; border-radius: 6px; padding: 0 4px; color: var(--text-soft); }
+    .diff-row:nth-child(even) { background: rgb(255 255 255 / 1.4%); }
+    .diff-row.selected { border-color: var(--danger-line); background: rgb(248 81 73 / 6%); box-shadow: inset 2px 0 0 var(--danger); }
+    .field { min-width: 0; display: flex; align-items: center; gap: 5px; padding-left: 0; }
+    .field.depth-1 { padding-left: 13px; }
+    .field.depth-2 { padding-left: 26px; }
+    .chevron { width: 9px; flex: none; color: var(--faint); font: 8px var(--mono); }
+    .field code { overflow: hidden; color: var(--text-soft); font: 8.5px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+    .diff-row.selected .field code { color: var(--text); }
+    .field small { flex: none; border-radius: 3px; padding: 1px 4px; color: var(--faint); background: var(--surface); font: 6.5px var(--mono); }
+    .value { min-width: 0; overflow: hidden; color: var(--muted); font: 8px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+    .value.missing { color: var(--faint); }
+    .value.a { color: #9dd9c3; }
+    .value.b { color: #9ec8ff; }
+    .change { justify-self: end; display: inline-flex; align-items: center; gap: 3px; border-radius: 999px; padding: 2px 5px; font-size: 7px; font-weight: 700; white-space: nowrap; }
+    .change.add { color: var(--accent); background: var(--accent-soft); }
+    .change.remove { color: var(--danger); background: var(--danger-soft); }
+    .change.value-change { color: var(--warning); background: var(--warning-soft); }
+    .change.type-change { color: var(--purple); background: var(--purple-soft); }
+    .diff-foot { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); padding: 0 11px; color: var(--faint); font-size: 7.5px; }
+    .diff-foot b { color: var(--text-soft); font-weight: 650; }
+
+    .detail-panel { display: grid; grid-template-rows: 44px auto auto auto minmax(0, 1fr) 37px; }
+    .detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--line); padding: 0 12px; background: #131a22; }
+    .detail-head h3 { margin: 0; font-size: 11px; }
+    .detail-head span { color: var(--faint); font-size: 7.5px; }
+    .path-card { margin: 11px 11px 0; border: 1px solid var(--danger-line); border-radius: 8px; padding: 9px 10px; background: rgb(248 81 73 / 4%); }
+    .path-line { display: flex; align-items: center; gap: 6px; }
+    .tag { flex: none; border-radius: 4px; padding: 2px 5px; font-size: 7px; font-weight: 750; }
+    .tag.remove { color: var(--danger); background: var(--danger-soft); }
+    .tag.add { color: var(--accent); background: var(--accent-soft); }
+    .path-line code { overflow: hidden; flex: 1; color: var(--text); font: 9.5px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+    .copy { border: 0; padding: 0; color: var(--faint); background: transparent; font-size: 7.5px; }
+    .path-meta { display: flex; align-items: center; gap: 8px; margin-top: 6px; color: var(--faint); font: 7px var(--mono); }
+    .value-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; margin: 9px 11px 0; }
+    .value-card { min-width: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--input); }
+    .value-card.a { border-color: rgb(84 192 145 / 20%); }
+    .value-card.b { border-color: var(--danger-line); }
+    .value-card-head { height: 25px; display: flex; align-items: center; gap: 5px; border-bottom: 1px solid var(--line); padding: 0 8px; color: var(--muted); font-size: 7.5px; }
+    .value-card.a .value-card-head { background: var(--accent-soft); }
+    .value-card.b .value-card-head { background: var(--danger-soft); }
+    .value-card-head b { color: var(--text-soft); font: 800 7px var(--mono); }
+    .value-card-head span { margin-left: auto; color: var(--faint); font: 7px var(--mono); }
+    .value-card pre { height: 40px; display: flex; align-items: center; margin: 0; padding: 0 9px; overflow: hidden; color: #a9e7d2; font: 8.5px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+    .value-card.b pre { color: var(--danger); }
+    .detail-note { display: flex; gap: 7px; margin: 9px 11px 0; border: 1px solid var(--warning-line); border-radius: 7px; padding: 7px 8px; color: var(--muted); background: var(--warning-soft); font-size: 7.5px; line-height: 1.5; }
+    .detail-note b { flex: none; color: var(--warning); font: 800 7px var(--mono); }
+    .headers { min-height: 0; display: flex; flex-direction: column; margin: 11px 11px 0; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; }
+    .headers-head { height: 30px; display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--line); padding: 0 9px; background: var(--surface-soft); }
+    .headers-head strong { font-size: 8.5px; }
+    .headers-head span { border-radius: 999px; padding: 1px 5px; color: var(--warning); background: var(--warning-soft); font: 700 7px var(--mono); }
+    .header-row { min-height: 27px; display: grid; grid-template-columns: minmax(72px, .7fr) minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 6px; border-bottom: 1px solid rgb(47 55 66 / 60%); padding: 0 9px; font: 7.5px var(--mono); }
+    .header-row:last-child { border-bottom: 0; }
+    .header-row.header-columns { min-height: 22px; color: var(--faint); background: rgb(0 0 0 / 8%); font: 6.5px var(--mono); }
+    .header-row code { overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+    .header-row .header-a { color: #9dd9c3; }
+    .header-row .header-b { color: #9ec8ff; }
+    .detail-foot { display: flex; align-items: center; gap: 6px; border-top: 1px solid var(--line); padding: 0 11px; color: var(--faint); font-size: 7.5px; }
+    .detail-foot i { width: 5px; height: 5px; border-radius: 50%; background: var(--danger); }
+
+    .statusbar { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding: 0 13px; color: var(--faint); background: #0b1118; font-size: 8.5px; }
+    .statusbar .left { display: flex; align-items: center; gap: 7px; }
+    .statusbar .right { margin-left: auto; display: flex; align-items: center; gap: 14px; }
+    .statusbar .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+    .statusbar b { color: var(--text-soft); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-grid" viewBox="0 0 24 24"><path d="M5 4h6v6H5zM15 4h6v6h-6zM5 14h6v6H5zM15 14h6v6h-6z"/></symbol>
+    <symbol id="i-db" viewBox="0 0 24 24"><path d="M5 5.5c0-1.4 3.1-2.5 7-2.5s7 1.1 7 2.5-3.1 2.5-7 2.5-7-1.1-7-2.5Z"/><path d="M5 5.5v6c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-6M5 11.5v6c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-6"/></symbol>
+    <symbol id="i-package" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21 4 16.5v-9z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/></symbol>
+    <symbol id="i-tools" viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 1-5.2 5.2L5 16l3 3 4.5-4.5a4 4 0 0 1 5.2-5.2l-2.3 2.3-1.6-1.6 2.3-2.3Z"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16M9 5v4M15 15v4"/></symbol>
+    <symbol id="i-workbench" viewBox="0 0 24 24"><path d="M5 4h6v6H5zM15 4h6v6h-6zM5 14h6v6H5zM15 14h6v6h-6z"/></symbol>
+    <symbol id="i-debug" viewBox="0 0 24 24"><path d="M5 19 19 5M9 5h10v10"/></symbol>
+    <symbol id="i-compare" viewBox="0 0 24 24"><path d="M7 7h11l-3-3M17 17H6l3 3"/><path d="M18 7 15 4M6 17l3 3"/></symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l2-6 4 12 2-6h6"/></symbol>
+    <symbol id="i-json" viewBox="0 0 24 24"><path d="M9 4c-2 0-3 1-3 3v2c0 2-1 3-2 3 1 0 2 1 2 3v2c0 2 1 3 3 3M15 4c2 0 3 1 3 3v2c0 2 1 3 2 3-1 0-2 1-2 3v2c0 2-1 3-3 3"/></symbol>
+    <symbol id="i-mock" viewBox="0 0 24 24"><path d="M7 4H4v16h3M17 4h3v16h-3m-9-8 2.5 2.5L16 9"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m16.5 16.5 4 4"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 8.5A7 7 0 0 1 19 12M17.9 15.5A7 7 0 0 1 5 12"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7z"/></symbol>
+    <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5M5 20h14"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></symbol>
+  </svg>
+
+  <div class="app">
+    <header class="titlebar">
+      <div class="brand">
+        <div class="brand-mark">LF</div>
+        <div class="brand-copy"><strong>Local Forwarder</strong><span>LOCAL WORKSPACE</span></div>
+      </div>
+      <button class="env-toggle"><span class="dot"></span><span>测试环境</span><span class="meta">127.0.0.1:8080</span><span class="faint">⌄</span></button>
+      <div class="cmdbar"><svg class="icon icon-sm"><use href="#i-search"/></svg><span>搜索环境、请求或字段</span><kbd>⌘</kbd><kbd>K</kbd></div>
+      <div class="title-actions"><button class="icon-button" title="刷新"><svg class="icon"><use href="#i-refresh"/></svg></button><button class="icon-button" title="主题"><svg class="icon"><use href="#i-sun"/></svg></button><div class="avatar">林</div></div>
+    </header>
+
+    <div class="shell">
+      <nav class="rail" aria-label="工作区">
+        <button class="rail-button active"><svg class="icon"><use href="#i-grid"/></svg><span>运行</span></button>
+        <button class="rail-button"><svg class="icon"><use href="#i-db"/></svg><span>数据</span></button>
+        <button class="rail-button"><svg class="icon"><use href="#i-package"/></svg><span>构建</span></button>
+        <button class="rail-button"><svg class="icon"><use href="#i-tools"/></svg><span>工具</span></button>
+        <div class="rail-spacer"></div><div class="rail-rule"></div>
+        <button class="rail-button"><svg class="icon"><use href="#i-settings"/></svg><span>设置</span></button>
+      </nav>
+
+      <aside class="sidebar">
+        <div class="side-head"><p class="eyebrow">Runtime</p><h1>运行</h1><p>环境、请求与实时活动</p></div>
+        <div class="instance-card"><span class="instance-icon"><svg class="icon"><use href="#i-grid"/></svg></span><div><strong>测试环境</strong><small>127.0.0.1:8080</small></div><span class="status-pill"><i></i>运行中</span></div>
+        <div class="side-nav">
+          <div class="side-label">工作区</div>
+          <button class="nav-item"><svg class="icon"><use href="#i-workbench"/></svg><span>工作台</span></button>
+          <button class="nav-item"><svg class="icon"><use href="#i-debug"/></svg><span>请求调试</span></button>
+          <button class="nav-item active"><svg class="icon"><use href="#i-compare"/></svg><span>响应对比</span><span class="nav-new">NEW</span></button>
+          <button class="nav-item"><svg class="icon"><use href="#i-activity"/></svg><span>活动</span><span class="nav-badge">128</span></button>
+          <button class="nav-item"><svg class="icon"><use href="#i-json"/></svg><span>JSON 可视化</span></button>
+          <button class="nav-item"><svg class="icon"><use href="#i-mock"/></svg><span>Mock 数据</span><span class="nav-badge">6</span></button>
+        </div>
+        <div class="side-note"><strong>对比环境</strong>选择两个代理环境后，同一份请求会并发发送，默认不会写入活动日志。</div>
+        <div class="side-foot"><b>Local Forwarder</b> · v2.1.17<br/>当前环境已运行 02:18:46</div>
+      </aside>
+
+      <main class="main">
+        <header class="page-head">
+          <div>
+            <p class="eyebrow">Runtime · Request Compare</p>
+            <h2>多环境响应对比 <span class="title-badge">2 个环境</span></h2>
+            <p>同一份请求并发发送到测试与生产环境，按字段、状态、响应头和耗时定位差异。</p>
+          </div>
+          <div class="page-actions"><button class="btn"><svg class="icon icon-sm"><use href="#i-export"/></svg>导出报告</button><button class="btn">保存为模板</button><button class="btn primary"><svg class="icon icon-sm"><use href="#i-play"/></svg>开始对比</button></div>
+        </header>
+
+        <section class="request-card">
+          <div class="request-main">
+            <div class="request-title-line"><span class="request-kicker">对比请求</span><span class="method">POST</span><span class="request-path">/reqxml</span><span class="request-id">action 49055</span><span class="muted mono" style="font-size:8px">18 个参数 · 2.1 KB</span></div>
+            <div class="request-sub"><span>serviceId</span> esb.wwygt.zhcx.cxkhxx <span>·</span> REQ_LINK_TYPE=1 <span>·</span> newIndex=1 <span>·</span> 请求参数一致</div>
+            <div class="request-actions"><span>测试环境与生产环境使用同一份入参</span><button>查看请求参数 →</button></div>
+          </div>
+          <div class="env-pair">
+            <div class="env-select a"><span class="env-letter">A</span><span class="env-copy"><strong>测试环境</strong><small>127.0.0.1:8080 · HTTP</small></span><span class="env-state"></span></div>
+            <span class="swap">⇄</span>
+            <div class="env-select b"><span class="env-letter">B</span><span class="env-copy"><strong>生产环境</strong><small>10.20.8.31:7778 · TCP</small></span><span class="env-state"></span></div>
+          </div>
+        </section>
+
+        <section class="summary">
+          <div class="summary-cell"><div class="summary-label" style="color:var(--muted)"><i></i>接口状态</div><div class="summary-value"><span class="ok">200</span><span class="vs">vs</span><span class="bad">500</span><span class="delta bad">异常</span></div></div>
+          <div class="summary-cell"><div class="summary-label" style="color:var(--warning)"><i></i>响应耗时</div><div class="summary-value"><span class="metric-small">86 ms</span><span class="vs">vs</span><span class="metric-small">512 ms</span><span class="delta warn">+426 ms</span></div></div>
+          <div class="summary-cell"><div class="summary-label" style="color:var(--info)"><i></i>响应大小</div><div class="summary-value"><span class="metric-small">12.4 KB</span><span class="vs">vs</span><span class="metric-small">432 B</span><span class="delta bad">-96%</span></div></div>
+          <div class="summary-cell"><div class="summary-label" style="color:var(--danger)"><i></i>JSON 差异</div><div class="summary-value"><span class="diff-count">12<em> 个字段</em></span></div><div class="mini-legend"><span><b class="add-text">+2</b> 新增</span><span><b class="remove-text">-5</b> 缺失</span><span><b class="change-text">~4</b> 值变化</span><span><b class="type-text">↔1</b> 类型变化</span></div></div>
+        </section>
+
+        <div class="workspace">
+          <section class="panel">
+            <div class="panel-head"><div class="panel-head-copy"><h3>字段差异</h3><span>12 DIFFS</span></div><div class="panel-head-actions"><button class="text-button">仅看关键字段</button><span>·</span><button class="text-button">展开全部</button></div></div>
+            <div class="diff-toolbar"><div class="tabs"><button class="tab active">全部 <b>12</b></button><button class="tab">新增 <b class="add-text">2</b></button><button class="tab">缺失 <b class="remove-text">5</b></button><button class="tab">变化 <b class="change-text">5</b></button></div><label class="search"><svg class="icon icon-sm"><use href="#i-search"/></svg><input placeholder="搜索字段路径" /></label><button class="filter-button"><svg class="icon icon-sm"><use href="#i-filter"/></svg>类型</button></div>
+            <div class="diff-table">
+              <div class="diff-columns"><span>字段路径</span><span>A · 测试环境</span><span>B · 生产环境</span><span style="text-align:right">变化</span></div>
+              <div class="diff-rows">
+                <div class="diff-row"><div class="field"><span class="chevron">▾</span><code>ERRORNO</code><small>string</small></div><div class="value a">"0"</div><div class="value b">"500"</div><span class="change value-change">~ 值变化</span></div>
+                <div class="diff-row"><div class="field"><span class="chevron">▾</span><code>data</code><small>object</small></div><div class="value a">{ 6 个字段 }</div><div class="value missing">— 缺失</div><span class="change remove">− 缺失</span></div>
+                <div class="diff-row"><div class="field depth-1"><span class="chevron">▾</span><code>customer</code><small>object</small></div><div class="value a">{ 4 个字段 }</div><div class="value missing">— 缺失</div><span class="change remove">− 缺失</span></div>
+                <div class="diff-row"><div class="field depth-2"><span class="chevron">·</span><code>customerNo</code><small>string</small></div><div class="value a">"5940043"</div><div class="value missing">—</div><span class="change remove">− 缺失</span></div>
+                <div class="diff-row selected"><div class="field depth-2"><span class="chevron">·</span><code>mobile</code><small>string</small></div><div class="value a">"138****8899"</div><div class="value missing">—</div><span class="change remove">− 缺失</span></div>
+                <div class="diff-row"><div class="field depth-1"><span class="chevron">▾</span><code>riskTips</code><small>array</small></div><div class="value missing">—</div><div class="value b">["风控服务响应超时"]</div><span class="change add">+ 新增</span></div>
+                <div class="diff-row"><div class="field"><span class="chevron">·</span><code>degradeMode</code><small>boolean</small></div><div class="value missing">—</div><div class="value b">true</div><span class="change add">+ 新增</span></div>
+                <div class="diff-row"><div class="field"><span class="chevron">·</span><code>serverTime</code><small>number</small></div><div class="value a">1714892846123</div><div class="value b">"2026-11-30T13:47:26+08:00"</div><span class="change type-change">↔ 类型变化</span></div>
+                <div class="diff-row"><div class="field"><span class="chevron">·</span><code>requestId</code><small>string</small></div><div class="value a">"test-88421"</div><div class="value b">"prod-50211"</div><span class="change value-change">~ 值变化</span></div>
+                <div class="diff-row"><div class="field"><span class="chevron">·</span><code>message</code><small>string</small></div><div class="value a">"success"</div><div class="value b">"上游服务不可用"</div><span class="change value-change">~ 值变化</span></div>
+              </div>
+              <div class="diff-foot"><span>显示 <b>10</b> / 12 项差异 · 其余 2 项为嵌套字段</span><span>状态与响应头另见右侧</span></div>
+            </div>
+          </section>
+
+          <section class="panel detail-panel">
+            <div class="detail-head"><h3>字段详情</h3><span>当前选中 · 第 3 个缺失字段</span></div>
+            <div class="path-card"><div class="path-line"><span class="tag remove">缺失</span><code>data.customer.mobile</code><button class="copy">复制路径</button></div><div class="path-meta"><span>JSON PATH</span><span>·</span><span>string → undefined</span><span>·</span><span>影响 1 个业务字段</span></div></div>
+            <div class="value-grid">
+              <div class="value-card a"><div class="value-card-head"><b>A</b>测试环境<span>string</span></div><pre>"138****8899"</pre></div>
+              <div class="value-card b"><div class="value-card-head"><b>B</b>生产环境<span>undefined</span></div><pre>字段不存在</pre></div>
+            </div>
+            <div class="detail-note"><b>!</b><span>该字段只出现在测试响应中。生产接口返回了降级结构，建议优先检查上游风控服务与版本差异。</span></div>
+            <div class="headers">
+              <div class="headers-head"><strong>响应头差异</strong><span>2</span><span class="faint" style="background:transparent;color:var(--faint)">共 7 个</span></div>
+              <div class="header-row header-columns"><span>HEADER</span><span>A · 测试环境</span><span>B · 生产环境</span></div>
+              <div class="header-row"><code>content-type</code><span class="header-a">application/json</span><span class="header-b">application/json</span></div>
+              <div class="header-row"><code>x-trace-id</code><span class="header-a">test-88421</span><span class="header-b">prod-50211</span></div>
+              <div class="header-row"><code>x-upstream-version</code><span class="header-a">2.8.4</span><span class="header-b">2.6.0</span></div>
+              <div class="header-row"><code>cache-control</code><span class="header-a">no-store</span><span class="header-b">private</span></div>
+            </div>
+            <div class="detail-foot"><i></i>结论：生产响应缺少 <span class="mono">data.customer</span> 整个分支，共 5 个字段缺失。</div>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <footer class="statusbar"><div class="left"><span class="dot"></span><span>测试环境</span><b>127.0.0.1:8080</b><span class="faint">·</span><span>128 请求</span></div><div class="right"><span>对比耗时 612 ms</span><span>未写入活动日志</span><span>Local Forwarder v2.1.17</span></div></footer>
+  </div>
+</body>
+</html>

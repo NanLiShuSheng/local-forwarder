@@ -5,8 +5,8 @@ import { parseManualRequestPort } from "../../src/shared/manual-request";
 import { workspaceGroups } from "../../src/renderer/workspace-navigation";
 
 test("workspace navigation places request debugging under the workbench and removes request history", () => {
-  assert.deepEqual(workspaceGroups.run.items.map((item) => item.route), ["workbench", "debug", "activity"]);
-  assert.deepEqual(workspaceGroups.run.items.map((item) => item.label), ["工作台", "请求调试", "活动"]);
+  assert.deepEqual(workspaceGroups.run.items.map((item) => item.route), ["workbench", "debug", "activity", "json", "mock"]);
+  assert.deepEqual(workspaceGroups.run.items.map((item) => item.label), ["工作台", "请求调试", "活动", "JSON 可视化", "Mock 数据"]);
   assert.equal("debug" in workspaceGroups, false);
   assert.doesNotMatch(JSON.stringify(workspaceGroups), /请求历史/);
 });

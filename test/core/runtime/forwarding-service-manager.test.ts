@@ -78,6 +78,27 @@ test("starts two proxy instances independently", async () => {
   assert.equal(summaries.find((item) => item.id === "second")?.status.state, "running");
 });
 
+test("persists mock rules through the managed service", async () => {
+  let savedWorkspace: ProxyWorkspace | undefined;
+  const manager = new ForwardingServiceManager({ workspace: workspaceWithTwoInstances(), workspaceStore: { save: async (workspace) => { savedWorkspace = workspace; } }, serviceFactory: fakeFactory() });
+  const config = manager.getConfig();
+  config.mockRules = [{
+    id: "mock-1",
+    name: "登录",
+    enabled: true,
+    method: "POST",
+    match: "/api/login",
+    matchType: "exact",
+    status: 200,
+    delayMs: 0,
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  }];
+  await manager.saveConfig(config);
+  assert.deepEqual(manager.getConfig().mockRules, config.mockRules);
+  assert.deepEqual(savedWorkspace?.instances.find((instance) => instance.id === "first")?.config.mockRules, config.mockRules);
+});
+
 test("starts and stops all proxy instances", async () => {
   const manager = new ForwardingServiceManager({ workspace: workspaceWithTwoInstances(), workspaceStore: { save: async () => undefined }, serviceFactory: fakeFactory() });
 

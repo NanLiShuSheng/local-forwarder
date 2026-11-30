@@ -316,6 +316,9 @@ export class ForwardingServiceManager {
       bindHost: config.server.bindHost,
       port: config.server.port,
       target: targetForConfig(config),
+      requestHost: config.request?.host,
+      requestPort: config.request?.port,
+      requestTransport: config.request?.transport === "http" ? "http" : config.request === undefined ? undefined : "tzt",
       loginCacheCount: Object.keys(instance.loginCache ?? {}).length,
       status: this.requireService(instance.id).status(),
     };
