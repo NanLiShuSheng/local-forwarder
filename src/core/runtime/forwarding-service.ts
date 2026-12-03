@@ -1,13 +1,32 @@
 import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { AppConfig, LogEntry, RuntimeStatus } from "../../shared/contracts";
+import type { AppConfig, LogEntry, LogUpdate, RuntimeStatus } from "../../shared/contracts";
 import { getAppConfigValidationError, isValidAppConfig } from "../../shared/validation";
 import { FileCache } from "../cache/file-cache";
 import { HttpProxy, type HttpProxyAddress, type HttpProxyOptions, type HttpProxyStats, type TcpBridgeLike } from "../http/http-proxy";
 import { TcpBridgePool } from "../tcp/tcp-bridge";
 import { createTztCodec, type TztCodec } from "../tcp/tzt-codec";
 import { isAutoRecoverablePort, recoverOccupiedPort } from "./port-recovery";
+
+/** 日志窗口最多保留 1000 条，避免短日志无限增长。 */
+const MAX_LOG_ENTRIES = 1000;
+/** 日志窗口估算内存上限为 32 MiB，避免少量大响应占满主进程内存。 */
+const MAX_LOG_BUFFER_BYTES = 32 * 1024 * 1024;
+
+/** 日志缓冲区记录版本和估算字节数，用于增量读取与有界淘汰。 */
+interface BufferedLogEntry {
+  entry: LogEntry;
+  revision: number;
+  bytes: number;
+}
+
+/** 统计日志中会跨 IPC/内存保留的主要文本字段，作为 32 MiB 窗口的淘汰依据。 */
+function logEntryBytes(entry: LogEntry): number {
+  return Buffer.byteLength(entry.message, "utf8")
+    + Buffer.byteLength(entry.requestParams ?? "", "utf8")
+    + Buffer.byteLength(entry.responseData ?? "", "utf8");
+}
 
 interface HttpRuntime extends TcpBridgeLike {
   start(): Promise<HttpProxyAddress>;
@@ -58,7 +77,14 @@ export class ForwardingService {
   private cache: Pick<FileCache, "close" | "getOrDownload" | "remove"> | undefined;
   private state: RuntimeStatus["state"] = "stopped";
   private error: string | undefined;
-  private readonly logBuffer: LogEntry[] = [];
+  /** 只保留最近窗口；每项携带 revision，便于返回不重复的增量。 */
+  private readonly logBuffer: BufferedLogEntry[] = [];
+  /** 当前日志窗口的估算字节数，与 logBuffer 的增删保持同步。 */
+  private logBufferBytes = 0;
+  /** 单调递增的日志版本；即使缓冲区淘汰旧项也不会回退。 */
+  private logRevision = 0;
+  /** 缓冲区中最旧可用版本；客户端游标低于该值时必须完整重置。 */
+  private logFloorRevision = 0;
   private configSaveQueue: Promise<void> = Promise.resolve();
   private lifecycleQueue: Promise<void> = Promise.resolve();
   private address: HttpProxyAddress | undefined;
@@ -288,12 +314,31 @@ export class ForwardingService {
     }
   }
 
+  /** 返回当前保留窗口的浅拷贝，调用方不能修改内部日志对象。 */
   public getLogs(): LogEntry[] {
-    return this.logBuffer.map((entry) => ({ ...entry }));
+    return this.logBuffer.map(({ entry }) => ({ ...entry }));
   }
 
+  /**
+   * 按客户端游标返回日志增量。
+   * 游标为 0、落后于淘汰边界或超前于当前版本时返回完整窗口并要求 reset。
+   */
+  public getLogsAfter(revision: number): LogUpdate {
+    const cursor = Number.isSafeInteger(revision) && revision >= 0 ? revision : 0;
+    // 关闭日志后 revision 会前移；旧游标不能假设缓冲区仍包含连续历史。
+    const reset = cursor === 0 || cursor < this.logFloorRevision || cursor > this.logRevision;
+    const entries = this.logBuffer
+      .filter((record) => reset || record.revision > cursor)
+      .map(({ entry }) => ({ ...entry }));
+    return { revision: this.logRevision, entries, reset };
+  }
+
+  /** 清空窗口并推进版本，让所有既有客户端游标在下一次读取时整体重置。 */
   public clearLogs(): void {
     this.logBuffer.length = 0;
+    this.logBufferBytes = 0;
+    this.logRevision += 1;
+    this.logFloorRevision = this.logRevision;
   }
 
   public recordLog(entry: LogEntry): void {
@@ -304,11 +349,21 @@ export class ForwardingService {
     this.appendLogEntry({ timestamp: new Date().toISOString(), level, message });
   }
 
+  /** 追加一条日志，并按条数和字节上限淘汰最旧记录。 */
   private appendLogEntry(entry: LogEntry): void {
     if (entry.requestType === undefined) return;
     if (!this.config.server.loggingEnabled && entry.level !== "error") return;
-    this.logBuffer.push(entry);
-    if (this.logBuffer.length > 2000) this.logBuffer.splice(0, this.logBuffer.length - 2000);
+    this.logRevision += 1;
+    const bytes = logEntryBytes(entry);
+    this.logBuffer.push({ entry, revision: this.logRevision, bytes });
+    this.logBufferBytes += bytes;
+    // 先推进 floor 再删除，保证客户端能判断自己的游标是否已失效。
+    while (this.logBuffer.length > MAX_LOG_ENTRIES || this.logBufferBytes > MAX_LOG_BUFFER_BYTES) {
+      const removed = this.logBuffer.shift();
+      if (removed === undefined) break;
+      this.logBufferBytes -= removed.bytes;
+      this.logFloorRevision = removed.revision;
+    }
   }
 
   private persistLocalValues(values: Record<string, string>): void {

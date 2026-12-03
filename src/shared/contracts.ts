@@ -168,6 +168,19 @@ export interface LogEntry {
   mockRuleName?: string;
 }
 
+/**
+ * 日志增量响应。
+ * `revision` 是服务端当前游标；`reset` 为真时，`entries` 表示完整保留窗口而不是增量。
+ */
+export interface LogUpdate {
+  /** 服务端最近一次分配的安全整数日志版本。 */
+  revision: number;
+  /** 本次新增日志；在 reset 场景下为当前完整日志窗口。 */
+  entries: LogEntry[];
+  /** 客户端游标失效、切换实例或清空日志时要求整体替换本地日志。 */
+  reset: boolean;
+}
+
 export interface RuntimeStatus {
   state: RuntimeState;
   requestCount: number;
@@ -341,6 +354,7 @@ export interface DecryptionProgress {
   relativePath?: string;
 }
 
+/** preload 暴露给渲染进程的受控代理 API。 */
 export interface ForwarderApi {
   getConfig(): Promise<AppConfig>;
   getAppVersion(): Promise<string>;
@@ -390,6 +404,8 @@ export interface ForwarderApi {
   stopAll(): Promise<OperationResult>;
   status(): Promise<RuntimeStatus>;
   logs(): Promise<LogEntry[]>;
+  /** 从指定日志版本拉取增量，避免轮询时重复传输完整日志数组。 */
+  logUpdates(revision: number): Promise<LogUpdate>;
   clearLogs(): Promise<OperationResult>;
   trackUsageEvent(event: import("./usage-events").UsageFeatureEvent): Promise<boolean>;
 }
@@ -443,6 +459,8 @@ export const IPC_CHANNELS = {
   stopAll: "runtime:stop-all",
   status: "runtime:status",
   logs: "runtime:logs",
+  // 日志轮询使用独立增量通道，保留旧的 logs 通道用于兼容和显式全量读取。
+  logUpdates: "runtime:logs:updates",
   clearLogs: "runtime:logs:clear",
   trackUsageEvent: "analytics:event",
 } as const;

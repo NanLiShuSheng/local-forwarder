@@ -71,6 +71,8 @@ const IPC_CHANNELS = {
   stopAll: "runtime:stop-all",
   status: "runtime:status",
   logs: "runtime:logs",
+  // 渲染进程通过版本游标读取日志增量，减少高频 IPC 的序列化成本。
+  logUpdates: "runtime:logs:updates",
   clearLogs: "runtime:logs:clear",
   trackUsageEvent: "analytics:event",
 } as const;
@@ -490,6 +492,11 @@ function registerIpcHandlers(policy: RendererSecurityPolicy): void {
     return manager.status();
   });
   registerIpcHandler(policy, IPC_CHANNELS.logs, (): LogEntry[] => manager.getLogs());
+  // 外部输入必须重新校验，非法 revision 回退到 0 以触发一次完整同步。
+  registerIpcHandler(policy, IPC_CHANNELS.logUpdates, (_event, revision: unknown) => {
+    const cursor = typeof revision === "number" && Number.isSafeInteger(revision) && revision >= 0 ? revision : 0;
+    return manager.getLogsAfter(cursor);
+  });
   registerIpcHandler(policy, IPC_CHANNELS.clearLogs, () => {
     try {
       manager.clearLogs();

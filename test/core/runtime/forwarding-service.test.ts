@@ -326,3 +326,27 @@ test("clears captured logs and accepts new entries afterward", async () => {
     await service.stop();
   }
 });
+
+/** 验证日志增量协议：首次或清空后返回 reset，同一 revision 不重复返回，新增日志返回正确游标。 */
+test("returns incremental log updates with reset revisions", () => {
+  const config = createDefaultConfig();
+  const service = new ForwardingService({ config });
+  const first: LogEntry = { timestamp: "2026-09-04T00:00:00.000Z", level: "info", message: "first", requestType: "fetch" };
+  const second: LogEntry = { timestamp: "2026-09-04T00:00:01.000Z", level: "info", message: "second", requestType: "xhr" };
+
+  service.recordLog(first);
+  service.recordLog(second);
+
+  assert.deepEqual(service.getLogsAfter(0), { revision: 2, entries: [first, second], reset: true });
+  assert.deepEqual(service.getLogsAfter(1), { revision: 2, entries: [second], reset: false });
+  assert.deepEqual(service.getLogsAfter(2), { revision: 2, entries: [], reset: false });
+
+  service.clearLogs();
+  assert.deepEqual(service.getLogsAfter(2), { revision: 3, entries: [], reset: true });
+  service.recordLog({ ...second, message: "third" });
+  assert.deepEqual(service.getLogsAfter(3), {
+    revision: 4,
+    entries: [{ ...second, message: "third" }],
+    reset: false,
+  });
+});

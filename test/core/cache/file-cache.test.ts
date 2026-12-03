@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
@@ -28,6 +28,21 @@ test("deduplicates concurrent downloads and cleans failed temporary files", asyn
   assert.equal((await readFile(path.join(rootDir, "nested/app.js"))).toString(), "downloaded");
   await assert.rejects(() => cache.getOrDownload("broken.js", async () => { throw new Error("network failed"); }), /network failed/);
   assert.deepEqual((await readdir(rootDir, { recursive: true })).filter((item) => String(item).includes(".tmp")), []);
+});
+
+/** 验证内存缓存命中复用同一 Buffer，且磁盘 mtime/大小变化后会重新读取而不是返回旧副本。 */
+test("keeps a bounded in-memory copy without hiding changes on disk", async () => {
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), "forwarder-cache-"));
+  const cache = new FileCache({ rootDir, memoryCacheBytes: 1024 });
+  await writeFile(path.join(rootDir, "app.js"), "first");
+
+  const first = await cache.get("app.js");
+  const second = await cache.get("app.js");
+  assert.equal(first?.toString(), "first");
+  assert.equal(second, first);
+
+  await writeFile(path.join(rootDir, "app.js"), "second-version");
+  assert.equal((await cache.get("app.js"))?.toString(), "second-version");
 });
 
 test("decodes encrypted and gzipped .d scripts while keeping binary assets unchanged", async () => {

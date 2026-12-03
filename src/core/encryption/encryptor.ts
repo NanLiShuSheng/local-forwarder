@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { constants } from "node:fs";
+import { constants, createReadStream } from "node:fs";
 import { createHash } from "node:crypto";
 import {
   access,
@@ -21,6 +21,8 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const excludedDirectoryNames = new Set(["node_modules"]);
+// 多文件编码主要受外部进程和磁盘限制；限制并发避免一次启动过多编码器。
+const defaultConcurrency = 4;
 
 export interface EncryptionFileResult {
   relativePath: string;
@@ -40,6 +42,7 @@ export interface EncryptionResult {
 
 export type EncryptionMode = "full" | "incremental";
 
+/** 目录加密参数；未提供的可选项使用模块默认值。 */
 export interface EncryptDirectoryOptions {
   inputDir: string;
   outputDir: string;
@@ -49,6 +52,8 @@ export interface EncryptDirectoryOptions {
   lowercaseOutput?: boolean;
   statePath?: string;
   tempRoot?: string;
+  /** 同时运行的编码器数量，必须是正整数；默认 4。 */
+  concurrency?: number;
   signal?: AbortSignal;
   onProgress?: (progress: EncryptionProgress) => void;
 }
@@ -164,14 +169,37 @@ export async function runEncoder({
   }
 }
 
-async function hashFile(filePath: string): Promise<string> {
-  const content = await readFile(filePath);
-  return createHash("sha256").update(content).digest("hex");
+/**
+ * 以流式方式把文件内容喂给哈希对象，避免把大文件整体读入内存。
+ * 外部取消时会销毁读取流，并让等待中的异步迭代以取消原因结束。
+ */
+async function updateHashFromFile(hash: ReturnType<typeof createHash>, filePath: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  const stream = createReadStream(filePath);
+  const onAbort = () => stream.destroy(signal?.reason);
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    for await (const chunk of stream) {
+      signal?.throwIfAborted();
+      hash.update(chunk as Buffer);
+    }
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+  }
 }
 
-async function hashEncoder(encoderPath: string, encoderArgs: string[]): Promise<string> {
-  const content = await readFile(encoderPath);
-  return createHash("sha256").update(content).update("\0").update(JSON.stringify(encoderArgs)).digest("hex");
+/** 计算源文件 SHA-256；用于增量加密判断文件是否变化。 */
+async function hashFile(filePath: string, signal?: AbortSignal): Promise<string> {
+  const hash = createHash("sha256");
+  await updateHashFromFile(hash, filePath, signal);
+  return hash.digest("hex");
+}
+
+/** 计算编码器与参数组合的哈希；编码器升级后会使旧增量状态整体失效。 */
+async function hashEncoder(encoderPath: string, encoderArgs: string[], signal?: AbortSignal): Promise<string> {
+  const hash = createHash("sha256");
+  await updateHashFromFile(hash, encoderPath, signal);
+  return hash.update("\0").update(JSON.stringify(encoderArgs)).digest("hex");
 }
 
 async function readEncryptState(statePath: string): Promise<EncryptionState | undefined> {
@@ -288,6 +316,12 @@ async function assertInputAndOutputAreSafe(inputDir: string, outputDir: string):
   }
 }
 
+/**
+ * 将输入目录中的第一方资源编码到输出目录。
+ * 增量模式按源文件哈希跳过未变化文件；并发执行仍按输入顺序保存结果与日志。
+ *
+ * @throws 输入输出路径不安全、编码器不可执行、任务被取消或任一编码器失败时抛出异常。
+ */
 export async function encryptDirectory({
   inputDir,
   outputDir,
@@ -297,12 +331,15 @@ export async function encryptDirectory({
   lowercaseOutput = false,
   statePath = getDefaultEncryptStatePath(outputDir),
   tempRoot = os.tmpdir(),
+  concurrency = defaultConcurrency,
   signal,
   onProgress,
 }: EncryptDirectoryOptions): Promise<EncryptionResult> {
   if (!inputDir || !outputDir) throw new Error("inputDir and outputDir are required");
   if (!encoderPath) throw new Error("encoderPath is required");
   if (mode !== "full" && mode !== "incremental") throw new Error(`Unsupported encryption mode: ${mode}`);
+  // 分母参与 worker 数量计算，必须拒绝 0、负数、小数和 NaN。
+  if (!Number.isInteger(concurrency) || concurrency < 1) throw new Error("concurrency must be a positive integer");
 
   signal?.throwIfAborted();
   await assertInputAndOutputAreSafe(inputDir, outputDir);
@@ -318,7 +355,7 @@ export async function encryptDirectory({
   signal?.throwIfAborted();
   const resolvedInputDir = await resolveForSafety(inputDir);
   const resolvedOutputDir = await resolveForSafety(outputDir);
-  const encoderHash = await hashEncoder(encoderPath, encoderArgs);
+  const encoderHash = await hashEncoder(encoderPath, encoderArgs, signal);
   const previousState = await readEncryptState(statePath);
   const previousLowercaseOutput = previousState?.lowercaseOutput ?? false;
   const stateMatches = previousState?.inputDir === resolvedInputDir && previousState.outputDir === resolvedOutputDir && previousState.encoderHash === encoderHash && previousLowercaseOutput === lowercaseOutput;
@@ -326,8 +363,10 @@ export async function encryptDirectory({
   const outputPlans = planEncryptionOutputPaths(files.map((filePath) => path.relative(inputDir, filePath)), lowercaseOutput);
   const currentOutputPaths = new Map(outputPlans.map((plan) => [plan.relativePath, plan.outputRelativePath]));
   const nextState: EncryptionState = { version: 1, inputDir: resolvedInputDir, outputDir: resolvedOutputDir, encoderHash, lowercaseOutput, files: {} };
-  const resultFiles: EncryptionFileResult[] = [];
-  const logs: string[] = [];
+  // 并发任务按下标写回固定槽位，最终输出顺序与文件扫描顺序一致。
+  const resultFiles: Array<EncryptionFileResult | undefined> = new Array(files.length);
+  const encryptLogs: Array<string | undefined> = new Array(files.length);
+  const sourceHashes: string[] = new Array(files.length);
   let processedFiles = 0;
   let skippedFiles = 0;
   let missingOutputFiles = 0;
@@ -352,35 +391,82 @@ export async function encryptDirectory({
   if (lowercaseOutput) {
     const outputDirectories = [...new Set(outputPlans.map((plan) => path.dirname(plan.outputRelativePath)).filter((relativeDir) => relativeDir !== "."))];
     for (const relativeDir of outputDirectories) await normalizeOutputDirectoryPath(resolvedOutputDir, relativeDir);
+    // 文件改名必须在并发生效前顺序完成，否则同目录任务会争用同一个大小写条目。
+    for (const plan of outputPlans) await normalizeOutputFilePath(resolvedOutputDir, `${plan.outputRelativePath}.d`);
   }
 
-  for (const [index, outputPlan] of outputPlans.entries()) {
-    signal?.throwIfAborted();
+  // 内部控制器统一传播用户取消和任意 worker 失败，确保其余编码子进程及时退出。
+  const processingController = new AbortController();
+  const forwardAbort = () => processingController.abort(signal?.reason);
+  if (signal?.aborted) processingController.abort(signal.reason);
+  else signal?.addEventListener("abort", forwardAbort, { once: true });
+  const processingSignal = processingController.signal;
+  let nextIndex = 0;
+
+  /** 处理单个文件：计算哈希、判断是否跳过，必要时调用编码器并记录进度。 */
+  const processFile = async (index: number): Promise<void> => {
+    processingSignal.throwIfAborted();
+    const outputPlan = outputPlans[index]!;
     const filePath = files[index]!;
     const { relativePath, outputRelativePath } = outputPlan;
     const outputPath = safeOutputPath(resolvedOutputDir, outputRelativePath);
-    if (lowercaseOutput) await normalizeOutputFilePath(resolvedOutputDir, `${outputRelativePath}.d`);
-    const sourceHash = await hashFile(filePath);
-    signal?.throwIfAborted();
-    nextState.files[relativePath] = sourceHash;
+    const sourceHash = await hashFile(filePath, processingSignal);
+    processingSignal.throwIfAborted();
+    sourceHashes[index] = sourceHash;
     const canSkip = mode === "incremental" && stateMatches && previousFiles[relativePath] === sourceHash;
     if (canSkip) {
+      // 跳过编码仍要检查输出是否被用户删除，并在结果中报告缺失数量。
       skippedFiles += 1;
       if (!await outputExists(outputPath)) missingOutputFiles += 1;
+      processingSignal.throwIfAborted();
       onProgress?.({ mode, phase: "processing", status: "skipping", current: processedFiles + skippedFiles, total: files.length, processedFiles, skippedFiles, removedFiles, relativePath });
     } else {
-      logs.push(`Encrypting ${relativePath}`);
-      await runEncoder({ encoderPath, encoderArgs, sourcePath: filePath, outputPath, tempRoot, signal });
-      signal?.throwIfAborted();
+      // 日志先写入固定槽位，worker 完成顺序不会改变最终日志顺序。
+      encryptLogs[index] = `Encrypting ${relativePath}`;
+      await runEncoder({ encoderPath, encoderArgs, sourcePath: filePath, outputPath, tempRoot, signal: processingSignal });
+      processingSignal.throwIfAborted();
       processedFiles += 1;
       onProgress?.({ mode, phase: "processing", status: "encrypting", current: processedFiles + skippedFiles, total: files.length, processedFiles, skippedFiles, removedFiles, relativePath });
     }
-    resultFiles.push({ relativePath, outputPath });
+    resultFiles[index] = { relativePath, outputPath };
+  };
+
+  /** 从共享游标领取下一个文件，直到任务耗尽或处理被取消。 */
+  const runWorker = async (): Promise<void> => {
+    while (true) {
+      processingSignal.throwIfAborted();
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= outputPlans.length) return;
+      await processFile(index);
+    }
+  };
+
+  const workerCount = Math.min(concurrency, outputPlans.length);
+  // 只保留首个真实错误；后续 AbortError 是内部快速收敛产生的副作用，不能覆盖根因。
+  let firstFailure: { error: unknown } | undefined;
+  const workers = Array.from({ length: workerCount }, () => runWorker().catch((error: unknown) => {
+    firstFailure ??= { error };
+    processingController.abort();
+    throw error;
+  }));
+  try {
+    // allSettled 等待所有子进程完成清理，再决定是否抛出首个错误。
+    await Promise.allSettled(workers);
+  } finally {
+    signal?.removeEventListener("abort", forwardAbort);
+  }
+  if (firstFailure !== undefined) throw firstFailure.error;
+
+  // 状态文件按输入顺序重建，避免并发完成顺序影响后续增量比较和可调试性。
+  for (const [index, outputPlan] of outputPlans.entries()) {
+    nextState.files[outputPlan.relativePath] = sourceHashes[index]!;
   }
 
-  signal?.throwIfAborted();
+  processingSignal.throwIfAborted();
+  const logs = encryptLogs.filter((log): log is string => log !== undefined);
   if (missingOutputFiles > 0) logs.push(`Missing ${missingOutputFiles} output file(s); run full encryption to rebuild them.`);
   await writeEncryptState(statePath, nextState);
   onProgress?.({ mode, phase: "completed", status: "completed", current: files.length, total: files.length, processedFiles, skippedFiles, removedFiles });
-  return { mode, totalFiles: resultFiles.length, processedFiles, skippedFiles, missingOutputFiles, removedFiles, files: resultFiles, logs };
+  return { mode, totalFiles: resultFiles.length, processedFiles, skippedFiles, missingOutputFiles, removedFiles, files: resultFiles.filter((file): file is EncryptionFileResult => file !== undefined), logs };
 }

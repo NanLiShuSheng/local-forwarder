@@ -528,6 +528,69 @@ test("forwards GET and POST, substitutes variables, decompresses gzip, and prese
   }
 });
 
+/** 验证阈值设为 0 时，gzip 大响应和未知长度分块响应原样流式透传，保留压缩与分块语义。 */
+test("streams large compressed responses without buffering or rewriting the payload", async () => {
+  const compressed = gzipSync(Buffer.from(JSON.stringify({ ok: true, payload: "x".repeat(5000) })));
+  const chunkedText = "chunked-body-".repeat(300);
+  const target = http.createServer((request, response) => {
+    if (request.url?.includes("/large-gzip")) {
+      response.writeHead(200, {
+        "content-type": "application/json",
+        "content-encoding": "gzip",
+        "content-length": compressed.length,
+      });
+      response.end(compressed);
+      return;
+    }
+    response.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+    response.write(chunkedText);
+    response.end();
+  });
+  const targetPort = await listen(target);
+  const proxy = new HttpProxy({
+    bindHost: "127.0.0.1",
+    port: 0,
+    rules: [{ id: "large", name: "large", match: "/api", target: `http://127.0.0.1:${targetPort}`, enabled: true }],
+    responseBufferThresholdBytes: 0,
+    timeoutMs: 500,
+  });
+
+  try {
+    const address = await proxy.start();
+    const largeGzip = await requestAbsoluteTarget(address.port, "/api/large-gzip");
+    assert.equal(largeGzip.statusCode, 200);
+    assert.equal(largeGzip.headers["content-encoding"], "gzip");
+    assert.deepEqual(largeGzip.body, compressed);
+
+    const chunked = await requestAbsoluteTarget(address.port, "/api/large-chunked");
+    assert.equal(chunked.statusCode, 200);
+    assert.equal(chunked.headers["transfer-encoding"], "chunked");
+    assert.equal(chunked.body.toString(), chunkedText);
+  } finally {
+    await proxy.stop();
+    await close(target);
+  }
+});
+
+/** 验证静态项目文件会命中内存缓存，并在文件版本变化后读取最新内容。 */
+test("reuses static project assets and refreshes them when the file changes", async () => {
+  const projectPath = await mkdtemp(path.join(os.tmpdir(), "forwarder-static-cache-"));
+  const filename = path.join(projectPath, "index.html");
+  await writeFile(filename, "first-version", "utf8");
+  const proxy = new HttpProxy({ bindHost: "127.0.0.1", port: 0, rules: [], timeoutMs: 500, projectPath, defaultDocument: "index.html" });
+
+  try {
+    const address = await proxy.start();
+    assert.equal((await requestAbsoluteTarget(address.port, "/")).body.toString(), "first-version");
+    assert.equal((await requestAbsoluteTarget(address.port, "/")).body.toString(), "first-version");
+    await writeFile(filename, "second-version-with-new-size", "utf8");
+    assert.equal((await requestAbsoluteTarget(address.port, "/")).body.toString(), "second-version-with-new-size");
+  } finally {
+    await proxy.stop();
+    await rm(projectPath, { recursive: true, force: true });
+  }
+});
+
 test("substitutes local variables in ordinary POST request bodies like proxy3", async () => {
   const target = http.createServer((request, response) => {
     const chunks: Buffer[] = [];

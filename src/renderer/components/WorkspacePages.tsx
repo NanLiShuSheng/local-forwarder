@@ -114,6 +114,7 @@ function Sparkline({ tone = "accent" }: { tone?: "accent" | "info" | "warning" }
   </svg>;
 }
 
+/** 工作台页面属性；`active` 决定是否执行日志汇总等仅首屏可见时才需要的工作。 */
 export interface WorkbenchPageProps {
   instances: ProxyInstanceSummary[];
   selectedInstance?: ProxyInstanceSummary;
@@ -121,6 +122,8 @@ export interface WorkbenchPageProps {
   config: AppConfig;
   loginCache: Record<string, string>;
   logs: LogEntry[];
+  /** 页面当前是否可见；隐藏时跳过日志扫描，默认 true 方便独立渲染测试。 */
+  active?: boolean;
   bulkBusy: boolean;
   onNavigate: (route: WorkspaceRoute) => void;
   onSelectInstance: (id: string) => void;
@@ -136,7 +139,8 @@ export interface WorkbenchPageProps {
   onRename: (id: string, name: string) => Promise<boolean>;
 }
 
-export function WorkbenchPage({ instances, selectedInstance, status, config, loginCache, logs, bulkBusy, onNavigate, onSelectInstance, onToggleInstance, onCreate, onDuplicate, onDelete, onStartAll, onStopAll, onOpenDock, onChange, onChooseProjectDirectory, onRename }: WorkbenchPageProps) {
+/** 展示运行概览、代理实例和工作台快捷操作。 */
+export function WorkbenchPage({ instances, selectedInstance, status, config, loginCache, logs, active = true, bulkBusy, onNavigate, onSelectInstance, onToggleInstance, onCreate, onDuplicate, onDelete, onStartAll, onStopAll, onOpenDock, onChange, onChooseProjectDirectory, onRename }: WorkbenchPageProps) {
   const { notify, notifyError } = useToast();
   const [nameDraft, setNameDraft] = useState(selectedInstance?.name ?? "");
   const [projectPathDraft, setProjectPathDraft] = useState(config.projectPath ?? "");
@@ -158,14 +162,29 @@ export function WorkbenchPage({ instances, selectedInstance, status, config, log
   }), [instanceFilter, instanceQuery, orderedInstances]);
   const running = instances.filter((instance) => instance.status.state === "running").length;
   const errors = instances.filter((instance) => instance.status.state === "error").length;
-  const recentLogs = useMemo(() => logs.slice(-6).reverse(), [logs]);
-  const requestLogs = logs.filter((entry) => entry.requestPath !== undefined || entry.requestParams !== undefined);
-  const errorLogs = requestLogs.filter((entry) => entry.level === "error" || (entry.statusCode !== undefined && entry.statusCode >= 400));
-  const errorRate = requestLogs.length === 0 ? 0 : (errorLogs.length / requestLogs.length) * 100;
-  const recentRequestCount = logs.filter((entry) => {
-    const timestamp = Date.parse(entry.timestamp);
-    return Number.isFinite(timestamp) && Date.now() - timestamp <= 5 * 60_000 && (entry.requestPath !== undefined || entry.requestParams !== undefined);
-  }).length;
+  const logSummary = useMemo(() => {
+    // 页面隐藏在 KeepAlive 容器中时无需继续扫描日志，直接返回空汇总。
+    if (!active) return { recentLogs: [] as LogEntry[], errorLogCount: 0, errorRate: 0, recentRequestCount: 0 };
+    const cutoff = Date.now() - 5 * 60_000;
+    let requestCount = 0;
+    let errorLogCount = 0;
+    let recentRequestCount = 0;
+    // 一次遍历同时计算请求数、错误数和最近五分钟吞吐，避免多次 filter 扫描大日志数组。
+    for (const entry of logs) {
+      const request = entry.requestPath !== undefined || entry.requestParams !== undefined;
+      if (!request) continue;
+      requestCount += 1;
+      if (entry.level === "error" || (entry.statusCode !== undefined && entry.statusCode >= 400)) errorLogCount += 1;
+      const timestamp = Date.parse(entry.timestamp);
+      if (Number.isFinite(timestamp) && timestamp >= cutoff) recentRequestCount += 1;
+    }
+    return {
+      recentLogs: logs.slice(-6).reverse(),
+      errorLogCount,
+      errorRate: requestCount === 0 ? 0 : (errorLogCount / requestCount) * 100,
+      recentRequestCount,
+    };
+  }, [active, logs]);
 
   useEffect(() => { setAddressDrafts(draftsForTargets(config.tcpTargets)); }, [config.tcpTargets]);
 
@@ -335,9 +354,9 @@ export function WorkbenchPage({ instances, selectedInstance, status, config, log
 
     <div className="lf-metrics">
       <article className="lf-metric"><div className="lf-metric-label"><span>请求总量</span><WorkspaceIcon name="activity" className="lf-icon" /></div><div className="lf-metric-value">{selectedStatus.requestCount.toLocaleString("zh-CN")}<small>次</small></div><div className="lf-metric-sub good">当前环境累计请求</div><Sparkline /></article>
-      <article className="lf-metric"><div className="lf-metric-label"><span>当前吞吐</span><WorkspaceIcon name="refresh" className="lf-icon" /></div><div className="lf-metric-value">{recentRequestCount}<small>req / 5m</small></div><div className="lf-metric-sub">最近五分钟请求</div><Sparkline tone="info" /></article>
+      <article className="lf-metric"><div className="lf-metric-label"><span>当前吞吐</span><WorkspaceIcon name="refresh" className="lf-icon" /></div><div className="lf-metric-value">{logSummary.recentRequestCount}<small>req / 5m</small></div><div className="lf-metric-sub">最近五分钟请求</div><Sparkline tone="info" /></article>
       <article className="lf-metric"><div className="lf-metric-label"><span>TCP 连接</span><WorkspaceIcon name="database" className="lf-icon" /></div><div className="lf-metric-value">{selectedStatus.tcpConnections}<small>个</small></div><div className="lf-metric-sub">{selectedStatus.tcpConnections > 0 ? "连接保持中" : "当前无活动连接"}</div><Sparkline /></article>
-      <article className="lf-metric"><div className="lf-metric-label"><span>错误率</span><WorkspaceIcon name="history" className="lf-icon" /></div><div className="lf-metric-value">{errorRate.toFixed(2)}<small>%</small></div><div className={`lf-metric-sub ${errors > 0 || errorLogs.length > 0 ? "warn" : "good"}`}>{errorLogs.length > 0 ? `${errorLogs.length} 个失败请求` : "请求全部成功"}</div><Sparkline tone="warning" /></article>
+      <article className="lf-metric"><div className="lf-metric-label"><span>错误率</span><WorkspaceIcon name="history" className="lf-icon" /></div><div className="lf-metric-value">{logSummary.errorRate.toFixed(2)}<small>%</small></div><div className={`lf-metric-sub ${errors > 0 || logSummary.errorLogCount > 0 ? "warn" : "good"}`}>{logSummary.errorLogCount > 0 ? `${logSummary.errorLogCount} 个失败请求` : "请求全部成功"}</div><Sparkline tone="warning" /></article>
     </div>
 
     <div className="lf-workbench-grid">
@@ -364,7 +383,7 @@ export function WorkbenchPage({ instances, selectedInstance, status, config, log
       <section className="lf-panel">
         <div className="lf-panel-head"><div><h3>最近活动</h3><span>实时事件流</span></div><button className="lf-text-button" type="button" onClick={() => onNavigate("activity")}>查看全部 →</button></div>
         <div className="lf-activity-list">
-          {recentLogs.length === 0 ? <p className="lf-panel-empty">暂无活动记录。</p> : recentLogs.map((entry, index) => <button className="lf-activity-item" type="button" key={`${entry.timestamp}-${index}`} onClick={() => onNavigate("activity")}>
+          {logSummary.recentLogs.length === 0 ? <p className="lf-panel-empty">暂无活动记录。</p> : logSummary.recentLogs.map((entry, index) => <button className="lf-activity-item" type="button" key={`${entry.timestamp}-${index}`} onClick={() => onNavigate("activity")}>
             <span className={`lf-activity-icon ${entry.level}`}><WorkspaceIcon name={entry.level === "error" || entry.level === "warn" ? "history" : entry.requestPath !== undefined ? "debug" : "activity"} className="lf-icon lf-icon-sm" /></span>
             <span className="lf-activity-copy"><strong><LogRowLabel message={entry.message} requestParams={entry.requestParams} /></strong><small>{logDetail(entry)}</small></span>
             <time>{formatClock(entry.timestamp)}</time>
@@ -382,14 +401,20 @@ export function WorkbenchPage({ instances, selectedInstance, status, config, log
   </section>;
 }
 
+/** 活动页属性；日志数据与筛选状态均由上层或组件本地维护。 */
 export interface ActivityPageProps {
   logs: LogEntry[];
+  /** 页面当前是否可见；隐藏时跳过反向过滤等昂贵计算，默认 true 便于测试。 */
+  active?: boolean;
   onClear: () => Promise<boolean>;
   onInspect: (entry: LogEntry) => void;
   onFillJson: (text: string) => void;
   onQuickMock?: (entry: LogEntry) => void;
   focusRequest?: { entry: LogEntry; nonce: number };
 }
+
+/** 活动页单次最多渲染 200 条；更多结果由“显示更多”按页追加。 */
+const ACTIVITY_PAGE_SIZE = 200;
 
 export function isSameActivityLogEntry(entry: LogEntry, target: LogEntry): boolean {
   return entry === target || (
@@ -403,28 +428,55 @@ export function isSameActivityLogEntry(entry: LogEntry, target: LogEntry): boole
   );
 }
 
-export function ActivityPage({ logs, onClear, onInspect, onFillJson, onQuickMock, focusRequest }: ActivityPageProps) {
+/**
+ * 计算聚焦日志需要展开到的可见条数。
+ * 从最新记录向前计数到目标，至少保留首屏 200 条；目标不存在时只返回首屏大小。
+ */
+export function activityVisibleCountForTarget(logs: readonly LogEntry[], target: LogEntry | undefined): number {
+  if (target === undefined) return ACTIVITY_PAGE_SIZE;
+  let visibleRows = 0;
+  for (let index = logs.length - 1; index >= 0; index -= 1) {
+    visibleRows += 1;
+    if (isSameActivityLogEntry(logs[index]!, target)) return Math.max(ACTIVITY_PAGE_SIZE, visibleRows);
+  }
+  return ACTIVITY_PAGE_SIZE;
+}
+
+/** 展示按时间倒序排列的活动流，并支持筛选、分页、聚焦定位与日志操作。 */
+export function ActivityPage({ logs, active = true, onClear, onInspect, onFillJson, onQuickMock, focusRequest }: ActivityPageProps) {
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<"all" | "request" | "cache" | "error">("all");
+  const [visibleCount, setVisibleCount] = useState(ACTIVITY_PAGE_SIZE);
   const focusedRowRef = useRef<HTMLTableRowElement | null>(null);
   const focusEntry = focusRequest?.entry;
   const focusNonce = focusRequest?.nonce;
-  const filtered = useMemo(() => {
+  const matching = useMemo(() => {
+    // 页面隐藏时不执行查询匹配，避免后台标签页持续消耗渲染线程。
+    if (!active) return [] as LogEntry[];
     const normalized = query.trim().toLocaleLowerCase();
+    // 先反转再单次过滤，使最新日志优先展示且筛选成本保持 O(n)。
     return logs.slice().reverse().filter((entry) => {
-      const searchable = `${entry.message} ${entry.requestPath ?? ""} ${entry.requestParams ?? ""} ${entry.responseData ?? ""}`.toLocaleLowerCase();
-      const matchesQuery = normalized === "" || searchable.includes(normalized);
       const matchesKind = kind === "all" || (kind === "request" ? entry.requestPath !== undefined || entry.message.includes("请求") : kind === "cache" ? /缓存|写入|保存|同步/.test(entry.message) : entry.level === "error" || entry.level === "warn");
-      return matchesQuery && matchesKind;
-    }).slice(0, 500);
-  }, [kind, logs, query]);
+      if (!matchesKind) return false;
+      if (normalized === "") return true;
+      return `${entry.message} ${entry.requestPath ?? ""} ${entry.requestParams ?? ""} ${entry.responseData ?? ""}`.toLocaleLowerCase().includes(normalized);
+    });
+  }, [active, kind, logs, query]);
+  // 当前页只取过滤结果的前 visibleCount 条，避免一次挂载全部匹配行。
+  const filtered = useMemo(() => matching.slice(0, visibleCount), [matching, visibleCount]);
+
+  // 筛选条件变化后回到首屏，防止沿用旧条件下的大页码导致空白或渲染过量。
+  useEffect(() => { setVisibleCount(ACTIVITY_PAGE_SIZE); }, [kind, query]);
 
   useEffect(() => {
     if (focusEntry === undefined || focusNonce === undefined) return;
+    // 聚焦旧日志时临时扩大可见范围，并清除会隐藏目标行的过滤条件。
+    setVisibleCount(activityVisibleCountForTarget(logs, focusEntry));
     setQuery("");
     setKind("all");
     let frame = 0;
     let attempts = 0;
+    // 行需要先完成一次渲染才能取得 ref；有限重试避免组件异常时无限占用动画帧。
     const reveal = () => {
       const row = focusedRowRef.current;
       if (row === null) {
@@ -442,7 +494,7 @@ export function ActivityPage({ logs, onClear, onInspect, onFillJson, onQuickMock
   }, [focusEntry, focusNonce]);
 
   const exportLogs = () => {
-    const blob = new Blob([JSON.stringify(filtered, null, 2)], { type: "application/json" });
+    const blob = new Blob([JSON.stringify(matching, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
@@ -462,7 +514,7 @@ export function ActivityPage({ logs, onClear, onInspect, onFillJson, onQuickMock
   return <section className="lf-view-body">
     <WorkspacePageHeader eyebrow="Runtime · Activity" title="活动" badge={<span className="lf-scope-pill"><span className="lf-status-dot running" /><strong>实时</strong></span>} description="代理生命周期、请求结果、缓存写入和错误统一进入活动流。请求记录可查看完整参数，也可快速回填请求与应答并编辑成 Mock。" actions={<><button className="lf-btn" type="button" onClick={exportLogs} disabled={filtered.length === 0}>导出</button><button className="lf-btn danger" type="button" onClick={() => void clearLogs()} disabled={logs.length === 0}>清空</button></>} />
     <section className="lf-panel lf-simple-table-panel">
-      <div className="lf-simple-toolbar"><label className="lf-search-control"><WorkspaceIcon name="search" className="lf-icon" /><input className="lf-search-input" type="search" placeholder="搜索路径、Action 或消息" value={query} onChange={(event) => setQuery(event.target.value)} /></label><div className="lf-filter-chips">{([['all', '全部'], ['request', '请求'], ['cache', '缓存'], ['error', '错误']] as const).map(([value, label]) => <button className={`lf-chip ${kind === value ? "active" : ""}`} type="button" key={value} onClick={() => setKind(value)}>{label}</button>)}</div><div className="lf-toolbar-spacer" /><span className="lf-faint lf-small">最近 {filtered.length} 条</span></div>
+      <div className="lf-simple-toolbar"><label className="lf-search-control"><WorkspaceIcon name="search" className="lf-icon" /><input className="lf-search-input" type="search" placeholder="搜索路径、Action 或消息" value={query} onChange={(event) => setQuery(event.target.value)} /></label><div className="lf-filter-chips">{([['all', '全部'], ['request', '请求'], ['cache', '缓存'], ['error', '错误']] as const).map(([value, label]) => <button className={`lf-chip ${kind === value ? "active" : ""}`} type="button" key={value} onClick={() => setKind(value)}>{label}</button>)}</div><div className="lf-toolbar-spacer" /><span className="lf-faint lf-small">最近 {matching.length} 条</span></div>
       <div className="lf-table-wrap"><table className="lf-data-table lf-activity-table"><colgroup><col className="lf-act-col-time" /><col className="lf-act-col-level" /><col className="lf-act-col-event" /><col className="lf-act-col-status" /><col className="lf-act-col-duration" /><col className="lf-act-col-actions" /></colgroup><thead><tr><th>时间</th><th>级别</th><th>事件</th><th>状态</th><th>耗时</th><th>操作</th></tr></thead><tbody>
         {filtered.length === 0 ? <tr><td colSpan={6}><div className="lf-table-empty">暂无活动记录。</div></td></tr> : filtered.map((entry, index) => {
           const mock = isMockLog(entry);
@@ -470,6 +522,7 @@ export function ActivityPage({ logs, onClear, onInspect, onFillJson, onQuickMock
           const focused = focusEntry !== undefined && isSameActivityLogEntry(entry, focusEntry);
           return <tr key={`${entry.timestamp}-${index}`} ref={focused ? focusedRowRef : undefined} className={focused ? "lf-activity-focused" : undefined} tabIndex={focused ? -1 : undefined} aria-current={focused ? "true" : undefined}><td className="lf-cell-mono lf-act-time">{formatClock(entry.timestamp)}</td><td className="lf-act-level"><span className={`lf-status-badge ${mock ? "mock" : levelClass(entry.level)}`} title={mock ? entry.mockRuleName === undefined ? "命中 Mock" : `命中 ${entry.mockRuleName}` : undefined}>{mock ? "MOCK" : entry.level.toUpperCase()}</span></td><td className="lf-act-event"><div className="lf-activity-event"><span className="lf-activity-event-text" title={entry.message}><LogRowLabel message={entry.message} requestParams={entry.requestParams} hideMethod /></span></div></td><td className="lf-cell-mono lf-act-status" title={entry.statusCode === undefined ? "无状态码" : `HTTP ${entry.statusCode}`}>{status}</td><td className="lf-cell-mono lf-act-duration">{entry.durationMs === undefined ? "—" : `${entry.durationMs} ms`}</td><td className="lf-act-actions"><div className="lf-row-actions">{isRequestLog(entry) && <button className="lf-text-button" type="button" onClick={() => onInspect(entry)}>查看</button>}{hasResponseData(entry) && <button className="lf-text-button" type="button" onClick={() => onFillJson(entry.responseData!)}>JSON 可视化</button>}{canCreateMockRuleFromLogEntry(entry) && onQuickMock !== undefined && <button className="lf-text-button" type="button" onClick={() => onQuickMock(entry)}>快速 Mock</button>}{!isRequestLog(entry) && !hasResponseData(entry) && <span className="lf-faint">—</span>}</div></td></tr>;
         })}
+        {matching.length > filtered.length && <tr><td colSpan={6}><button className="lf-text-button" type="button" onClick={() => setVisibleCount((current) => current + ACTIVITY_PAGE_SIZE)}>显示更多（剩余 {matching.length - filtered.length} 条）</button></td></tr>}
       </tbody></table></div>
     </section>
   </section>;

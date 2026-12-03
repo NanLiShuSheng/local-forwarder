@@ -5,6 +5,7 @@ import path from "node:path";
 
 const projectRoot = path.resolve(import.meta.dirname, "../..");
 
+/** 验证编译后的 sandbox preload 不依赖共享前端模块，并按约定转发日志增量 revision。 */
 test("compiled sandbox preload has no runtime dependency on shared contracts", () => {
   const preloadPath = path.join(projectRoot, "dist-electron/electron/preload.js");
   assert.equal(fs.existsSync(preloadPath), true);
@@ -33,6 +34,7 @@ test("compiled sandbox preload has no runtime dependency on shared contracts", (
   assert.match(preload, /deleteFileValue/);
   assert.match(preload, /clearFileValues/);
   assert.match(preload, /clearLogs/);
+  assert.match(preload, /logUpdates: \(revision\) => (?:ipcRenderer|electron_1\.ipcRenderer)\.invoke\(IPC_CHANNELS\.logUpdates, revision\)/);
   assert.match(preload, /trackUsageEvent/);
   assert.match(preload, /getAppVersion/);
   assert.match(preload, /getUpdateState/);

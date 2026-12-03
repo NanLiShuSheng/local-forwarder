@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createDefaultForwardingTargets, DEFAULT_REQUEST_HOST, DEFAULT_REQUEST_PARAMS_TEXT, DEFAULT_REQUEST_PORT } from "../shared/config-defaults";
-import type { AppConfig, LogEntry, ManualRequestConfig, ManualRequestResponse, MockRule, ProxyInstanceSummary, RuntimeStatus, UpdateState } from "../shared/contracts";
+import type { AppConfig, LogEntry, LogUpdate, ManualRequestConfig, ManualRequestResponse, MockRule, ProxyInstanceSummary, RuntimeStatus, UpdateState } from "../shared/contracts";
 import { responseTextToJsonPreview } from "../shared/json-preview";
 import { AppearancePage } from "./components/AppearancePage";
 import { BuildPage } from "./components/BuildPage";
@@ -33,16 +33,55 @@ const initialUpdateState: UpdateState = { state: "idle", currentVersion: "" };
 const initialConfig: AppConfig = { server: { bindHost: "127.0.0.1", port: 8080, timeoutMs: 30000, loggingEnabled: true }, httpRules: [], mockRules: [], tcpTargets: createDefaultForwardingTargets(), localValues: {}, mapValues: {}, accounts: {}, cache: { rootDir: "", downloadTarget: "", decryptEnabled: false, autoDownload: false }, request: { host: DEFAULT_REQUEST_HOST, port: DEFAULT_REQUEST_PORT, paramsText: DEFAULT_REQUEST_PARAMS_TEXT }, stringTool: { inputText: "", outputText: "", operation: "replace", findText: "", replaceText: "" } };
 const workspaceShortcutGroups: Record<string, WorkspaceGroupKey> = { "1": "run", "2": "data", "3": "build", "4": "tools", "5": "settings" };
 const workspaceGroupShortcuts = Object.fromEntries(Object.entries(workspaceShortcutGroups).map(([key, group]) => [group, formatShortcut(key)])) as Partial<Record<WorkspaceGroupKey, string>>;
+/** 渲染端只保留最近 1000 条日志，避免长时间运行后无界增长拖慢过滤和表格渲染。 */
+const MAX_RENDERED_LOGS = 1000;
 
-export function createVersionedLogReader(readLogs: () => Promise<LogEntry[]>, applyLogs: (logs: LogEntry[]) => void) {
+/**
+ * 把服务端日志增量合并进当前列表。
+ * `reset` 表示整表替换；普通增量只追加并裁剪到最近 1000 条，内容未变化时返回原数组以跳过 React 更新。
+ */
+export function mergeLogUpdate(current: LogEntry[], update: LogUpdate): LogEntry[] {
+  if (!update.reset && update.entries.length === 0) return current;
+  const merged = update.reset ? update.entries : [...current, ...update.entries];
+  const bounded = merged.length > MAX_RENDERED_LOGS ? merged.slice(-MAX_RENDERED_LOGS) : merged;
+  // 重置后内容可能与当前窗口完全相同，保持引用可避免无意义的整页重渲染。
+  if (bounded.length === current.length && bounded.every((entry, index) => entry === current[index])) return current;
+  return bounded;
+}
+
+/**
+ * 对轮询返回的可序列化状态做值比较；值未变化时复用旧引用，减少组件树刷新。
+ * JSON 序列化失败时保守地返回新值，避免隐藏实际变化。
+ */
+export function updateIfChanged<T>(current: T, next: T): T {
+  if (Object.is(current, next)) return current;
+  try {
+    return JSON.stringify(current) === JSON.stringify(next) ? current : next;
+  } catch {
+    return next;
+  }
+}
+
+/**
+ * 创建带版本保护的日志增量读取器。
+ * `revision` 是下一次请求使用的服务端游标；`invalidate` 会使在途结果失效并将游标归零，用于切换实例或清空日志后的全量同步。
+ */
+export function createVersionedLogReader(readLogs: (revision: number) => Promise<LogUpdate>, applyLogs: (update: LogUpdate) => void) {
   let version = 0;
+  let revision = 0;
   return {
     read: async () => {
       const requestVersion = ++version;
-      const logs = await readLogs();
-      if (requestVersion === version) applyLogs(logs);
+      const update = await readLogs(revision);
+      // 较旧的请求即使后返回也不能覆盖切换实例后的新游标或新日志。
+      if (requestVersion !== version) return;
+      revision = update.revision;
+      applyLogs(update);
     },
-    invalidate: () => { version += 1; },
+    invalidate: () => {
+      version += 1;
+      revision = 0;
+    },
   };
 }
 
@@ -135,7 +174,13 @@ function AppContent() {
   }
   const updateStateSynchronizer = updateStateSynchronizerRef.current;
   const logReaderRef = useRef<ReturnType<typeof createVersionedLogReader> | null>(null);
-  if (logReaderRef.current === null) logReaderRef.current = createVersionedLogReader(() => window.forwarder.logs(), setLogs);
+  if (logReaderRef.current === null) {
+    // 读取器按服务端 revision 拉取增量，本地只做有界合并，避免每 2 秒传输完整日志。
+    logReaderRef.current = createVersionedLogReader(
+      (revision) => window.forwarder.logUpdates(revision),
+      (update) => setLogs((current) => mergeLogUpdate(current, update)),
+    );
+  }
   const readLogs = () => logReaderRef.current!.read();
 
   const navigate = useCallback((nextRoute: WorkspaceRoute) => {
@@ -359,27 +404,35 @@ function AppContent() {
     }
   };
 
-  const refresh = async () => {
+  /** 刷新高频变化的运行态与日志；配置文件只在显式刷新时读取，避免轮询反复同步大对象。 */
+  const refreshRuntime = async () => {
     try {
-      const [nextInstances, nextConfig, nextLoginCache, nextStatus] = await Promise.all([window.forwarder.listProxyInstances(), window.forwarder.getConfig(), window.forwarder.getLoginCache(), window.forwarder.status()]);
-      setInstances(nextInstances);
-      setConfig(nextConfig);
-      setLoginCache(nextLoginCache);
-      setStatus(nextStatus);
+      const [nextInstances, nextLoginCache, nextStatus] = await Promise.all([window.forwarder.listProxyInstances(), window.forwarder.getLoginCache(), window.forwarder.status()]);
+      setInstances((current) => updateIfChanged(current, nextInstances));
+      setLoginCache((current) => updateIfChanged(current, nextLoginCache));
+      setStatus((current) => updateIfChanged(current, nextStatus));
       await readLogs();
     } catch (cause) {
       notifyError(cause, "无法加载运行状态");
     }
   };
 
+  /** 初次加载或切换实例时先读取配置，再刷新运行态；配置失败时停止后续刷新并保留当前界面状态。 */
+  const refresh = async () => {
+    try {
+      const [nextConfig] = await Promise.all([window.forwarder.getConfig()]);
+      setConfig((current) => updateIfChanged(current, nextConfig));
+    } catch (cause) {
+      notifyError(cause, "无法加载运行状态");
+      return;
+    }
+    await refreshRuntime();
+  };
+
   useEffect(() => {
     void refresh();
-    const timer = window.setInterval(() => {
-      void window.forwarder.listProxyInstances().then(setInstances).catch(() => undefined);
-      void window.forwarder.getLoginCache().then(setLoginCache).catch(() => undefined);
-      void window.forwarder.status().then(setStatus).catch(() => undefined);
-      void readLogs().catch(() => undefined);
-    }, 2000);
+    // 轮询只刷新运行态和日志，静态配置继续沿用当前值。
+    const timer = window.setInterval(() => { void refreshRuntime(); }, 2000);
     return () => window.clearInterval(timer);
   }, []);
 
@@ -430,6 +483,8 @@ function AppContent() {
       return;
     }
     usageTracker.track("proxy_instance_select", "success");
+    // revision 属于具体代理实例，切换后必须丢弃旧游标并触发一次完整日志同步。
+    logReaderRef.current?.invalidate();
     await refresh();
   };
 
@@ -686,11 +741,11 @@ function AppContent() {
       <div className={`lf-workspace ${dockOpen ? "dock-open" : ""}`}>
         <main className="lf-main">
           <PagePane active={route === "workbench"}>
-            <WorkbenchPage instances={instances} selectedInstance={selectedInstance} status={status} config={config} loginCache={loginCache} logs={logs} bulkBusy={bulkRuntimeAction !== undefined} onNavigate={navigate} onSelectInstance={(id) => { void selectProxyInstance(id); }} onToggleInstance={(instance) => { void toggleProxyInstance(instance); }} onCreate={() => { void createProxyInstance(); }} onDuplicate={() => { void duplicateProxyInstance(); }} onDelete={(id) => { void deleteProxyInstance(id); }} onStartAll={() => { void startAll(); }} onStopAll={() => { void stopAll(); }} onOpenDock={() => setDockOpen(true)} onChange={save} onChooseProjectDirectory={chooseProjectDirectory} onRename={renameProxyInstance} />
+            <WorkbenchPage instances={instances} selectedInstance={selectedInstance} status={status} config={config} loginCache={loginCache} logs={logs} active={route === "workbench"} bulkBusy={bulkRuntimeAction !== undefined} onNavigate={navigate} onSelectInstance={(id) => { void selectProxyInstance(id); }} onToggleInstance={(instance) => { void toggleProxyInstance(instance); }} onCreate={() => { void createProxyInstance(); }} onDuplicate={() => { void duplicateProxyInstance(); }} onDelete={(id) => { void deleteProxyInstance(id); }} onStartAll={() => { void startAll(); }} onStopAll={() => { void stopAll(); }} onOpenDock={() => setDockOpen(true)} onChange={save} onChooseProjectDirectory={chooseProjectDirectory} onRename={renameProxyInstance} />
           </PagePane>
 
           <PagePane active={route === "activity"}>
-            <ActivityPage logs={logs} onClear={clearLogs} onInspect={inspectLog} onFillJson={fillJsonPreview} onQuickMock={setQuickMockEntry} focusRequest={activityFocus} />
+            <ActivityPage logs={logs} active={route === "activity"} onClear={clearLogs} onInspect={inspectLog} onFillJson={fillJsonPreview} onQuickMock={setQuickMockEntry} focusRequest={activityFocus} />
           </PagePane>
 
           <PagePane active={route === "mock"}>

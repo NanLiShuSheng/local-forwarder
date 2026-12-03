@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { IPC_CHANNELS, type RuntimeStatus } from "../../src/shared/contracts";
 
+/** 验证主进程 IPC 通道保持稳定，并新增独立的日志增量通道。 */
 test("IPC channels expose stable runtime commands", () => {
   assert.deepEqual(IPC_CHANNELS, {
     getConfig: "config:get",
@@ -53,6 +54,7 @@ test("IPC channels expose stable runtime commands", () => {
     stopAll: "runtime:stop-all",
     status: "runtime:status",
     logs: "runtime:logs",
+    logUpdates: "runtime:logs:updates",
     clearLogs: "runtime:logs:clear",
     trackUsageEvent: "analytics:event",
   });

@@ -1,8 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { flattenJsonValue, jsonPreviewType, parseJsonPreviewText, parsePipeDelimitedArray, type JsonPreviewRow, type JsonPreviewValue, type PipeDelimitedArrayPreview } from "../../shared/json-preview";
 import { trackUsage } from "../usage-tracking";
 
 type JsonPreviewView = "tree" | "table" | "raw";
+
+/** 表格视图最多挂载 500 行，防止超大 JSON 创建过多 DOM 节点。 */
+const JSON_PREVIEW_RENDER_LIMIT = 500;
+/** 编辑器连续输入时的解析防抖窗口（毫秒），平衡输入响应与解析开销。 */
+const JSON_INPUT_DEBOUNCE_MS = 120;
 
 const defaultJsonText = `{
   "duration": "7ms",
@@ -66,10 +71,29 @@ function displayValue(value: JsonPreviewValue, maxLength = 160): string {
   return text.length > maxLength ? `${text.slice(0, maxLength)}…` : text;
 }
 
-function defaultExpandedPaths(value: JsonPreviewValue): Set<string> {
+/** 返回默认展开路径：根节点和第一层容器，避免首次渲染深度展开整棵大树。 */
+export function defaultExpandedPaths(value: JsonPreviewValue): Set<string> {
   const paths = new Set<string>(["$"]);
-  const rows = flattenJsonValue(value);
-  rows.filter((row) => row.type === "object" || row.type === "array").forEach((row) => paths.add(row.path));
+  if (!isContainer(value)) return paths;
+  for (const child of childEntries(value)) {
+    if (isContainer(child.value)) paths.add(`$${child.path}`);
+  }
+  return paths;
+}
+
+/** 收集所有容器路径；仅在用户主动“全部展开”时执行完整递归。 */
+function allContainerPaths(value: JsonPreviewValue): Set<string> {
+  const paths = new Set<string>(["$"]);
+  /** 深度优先记录每个容器子节点的完整路径。 */
+  const visit = (node: JsonPreviewValue, parentPath: string) => {
+    for (const child of childEntries(node)) {
+      const childPath = `${parentPath}${child.path}`;
+      if (!isContainer(child.value)) continue;
+      paths.add(childPath);
+      visit(child.value, childPath);
+    }
+  };
+  visit(value, "$");
   return paths;
 }
 
@@ -90,39 +114,55 @@ export function createJsonPrefillGuard() {
   };
 }
 
-function matchesSearch(key: string, path: string, value: JsonPreviewValue, search: string): boolean {
-  if (search === "") return true;
-  const needle = search.toLocaleLowerCase();
-  return `${key} ${path} ${valueText(value)}`.toLocaleLowerCase().includes(needle);
+/** JSON 搜索结果：匹配节点用于过滤展示，容器路径用于自动展开命中分支。 */
+export interface JsonSearchPaths {
+  /** 需要展开的根节点及命中容器路径。 */
+  expandedPaths: Set<string>;
+  /** 命中节点及其祖先链路径，供树形和表格视图保留上下文。 */
+  matchingPaths: Set<string>;
 }
 
-function containsSearch(value: JsonPreviewValue, path: string, key: string, search: string): boolean {
-  if (matchesSearch(key, path, value, search)) return true;
-  return childEntries(value).some((child) => containsSearch(child.value, `${path}${child.path}`, child.key, search));
-}
+/**
+ * 单次深度遍历完成 JSON 搜索，收集命中节点和需要展开的容器。
+ * 空搜索返回空集合；搜索词会去除首尾空白并忽略大小写。
+ */
+export function searchJsonPaths(value: JsonPreviewValue, search: string): JsonSearchPaths {
+  const expandedPaths = new Set<string>();
+  const matchingPaths = new Set<string>();
+  const needle = search.trim().toLocaleLowerCase();
+  if (needle === "") return { expandedPaths, matchingPaths };
 
-function expandedPathsForSearch(value: JsonPreviewValue, search: string): Set<string> {
-  const expanded = new Set<string>();
-  if (search === "") return expanded;
-
-  const needle = search.toLocaleLowerCase();
-  if (containsSearch(value, "$", "$", needle)) expanded.add("$");
-  for (const row of flattenJsonValue(value)) {
-    if ((row.type === "object" || row.type === "array") && containsSearch(row.value, row.path, row.key, needle)) {
-      expanded.add(row.path);
+  /** 深度优先返回当前节点是否命中，命中时同步记录自身和祖先链。 */
+  const visit = (node: JsonPreviewValue, path: string, key: string): boolean => {
+    const selfMatches = `${key} ${path} ${valueText(node)}`.toLocaleLowerCase().includes(needle);
+    let descendantMatches = false;
+    for (const child of childEntries(node)) {
+      if (visit(child.value, `${path}${child.path}`, child.key)) descendantMatches = true;
     }
-  }
-  return expanded;
+    const matches = selfMatches || descendantMatches;
+    if (matches) {
+      matchingPaths.add(path);
+      if (isContainer(node)) expandedPaths.add(path);
+    }
+    return matches;
+  };
+
+  visit(value, "$", "$");
+  return { expandedPaths, matchingPaths };
 }
 
-function visibleTableRows(rows: JsonPreviewRow[], expandedPaths: Set<string>, search: string): JsonPreviewRow[] {
+/**
+ * 根据展开状态和可选搜索命中裁剪表格行。
+ * 输入 `rows` 必须是由 `flattenJsonValue` 生成的先序遍历序列；通过祖先栈判断当前行是否被收起节点隐藏。
+ */
+function visibleTableRows(rows: JsonPreviewRow[], expandedPaths: Set<string>, matchingPaths?: Set<string>): JsonPreviewRow[] {
   const visible: JsonPreviewRow[] = [];
   const ancestors: Array<{ expanded: boolean }> = [];
   for (const row of rows) {
     while (ancestors.length > row.depth) ancestors.pop();
     const expandable = row.type === "object" || row.type === "array";
     const hiddenByAncestor = ancestors.some((ancestor) => !ancestor.expanded);
-    if (!hiddenByAncestor && (search === "" || containsSearch(row.value, row.path, row.key, search))) visible.push(row);
+    if (!hiddenByAncestor && (matchingPaths === undefined || matchingPaths.has(row.path))) visible.push(row);
     if (expandable) ancestors.push({ expanded: expandedPaths.has(row.path) });
   }
   return visible;
@@ -151,14 +191,14 @@ interface TreeNodeProps {
   value: JsonPreviewValue;
   depth: number;
   expandedPaths: Set<string>;
-  search: string;
+  visiblePaths?: Set<string>;
   selectedPath: string;
   onSelect: (path: string) => void;
   onToggle: (path: string) => void;
 }
 
-function TreeNode({ keyLabel, path, value, depth, expandedPaths, search, selectedPath, onSelect, onToggle }: TreeNodeProps) {
-  if (!containsSearch(value, path, keyLabel, search)) return null;
+function TreeNode({ keyLabel, path, value, depth, expandedPaths, visiblePaths, selectedPath, onSelect, onToggle }: TreeNodeProps) {
+  if (visiblePaths !== undefined && !visiblePaths.has(path)) return null;
   const container = isContainer(value);
   const expanded = expandedPaths.has(path);
   const entries = container ? childEntries(value) : [];
@@ -169,7 +209,7 @@ function TreeNode({ keyLabel, path, value, depth, expandedPaths, search, selecte
       <span className="json-preview-tree-key">{keyLabel}</span><span className="json-preview-tree-colon">: </span><ValueLabel value={value} />
       {container && <span className="json-preview-count">{Array.isArray(value) ? `${value.length} 项` : `${Object.keys(value).length} 字段`}</span>}
     </div>
-    {container && expanded && (delimitedArray ? <DelimitedArrayTable preview={delimitedArray} /> : entries.map((child) => <TreeNode key={child.path} keyLabel={child.key} path={`${path}${child.path}`} value={child.value} depth={depth + 1} expandedPaths={expandedPaths} search={search} selectedPath={selectedPath} onSelect={onSelect} onToggle={onToggle} />))}
+    {container && expanded && (delimitedArray ? <DelimitedArrayTable preview={delimitedArray} /> : entries.map((child) => <TreeNode key={child.path} keyLabel={child.key} path={`${path}${child.path}`} value={child.value} depth={depth + 1} expandedPaths={expandedPaths} visiblePaths={visiblePaths} selectedPath={selectedPath} onSelect={onSelect} onToggle={onToggle} />))}
   </>;
 }
 
@@ -177,12 +217,18 @@ function typeLabel(type: JsonPreviewRow["type"]): string {
   return type === "object" ? "对象" : type === "array" ? "数组" : type === "string" ? "字符串" : type === "number" ? "数字" : type === "boolean" ? "布尔值" : "空值";
 }
 
-function jsonStats(value: JsonPreviewValue, rows: JsonPreviewRow[]) {
-  return {
-    rootType: jsonPreviewType(value),
-    fields: rows.length,
-    arrays: rows.filter((row) => row.type === "array").length,
+function jsonStats(value: JsonPreviewValue) {
+  let fields = 0;
+  let arrays = 0;
+  const visit = (node: JsonPreviewValue) => {
+    for (const child of childEntries(node)) {
+      fields += 1;
+      if (Array.isArray(child.value)) arrays += 1;
+      visit(child.value);
+    }
   };
+  visit(value);
+  return { rootType: jsonPreviewType(value), fields, arrays };
 }
 
 interface JsonPreviewCanvasColors {
@@ -458,6 +504,7 @@ function createJsonPreviewCanvas(options: JsonPreviewCanvasOptions): JsonPreview
   return { canvas, scaled: scale < 1 };
 }
 
+/** JSON 可视化页面：支持树形、表格、原文、搜索、预填和图片导出。 */
 export function JsonPreviewPage({ prefillText, onPrefillApplied }: { prefillText?: string; onPrefillApplied?: () => void } = {}) {
   const [inputText, setInputText] = useState(defaultJsonText);
   const [parseResult, setParseResult] = useState(() => defaultParseResult);
@@ -471,37 +518,76 @@ export function JsonPreviewPage({ prefillText, onPrefillApplied }: { prefillText
   const [isExporting, setIsExporting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previewRef = useRef<HTMLElement>(null);
+  const parseTimerRef = useRef<number | undefined>(undefined);
   const prefillGuardRef = useRef<ReturnType<typeof createJsonPrefillGuard> | null>(null);
   if (prefillGuardRef.current === null) prefillGuardRef.current = createJsonPrefillGuard();
 
-  const rows = useMemo(() => parseResult.ok ? flattenJsonValue(parseResult.value) : [], [parseResult]);
-  const stats = useMemo(() => parseResult.ok ? jsonStats(parseResult.value, rows) : undefined, [parseResult, rows]);
-  const tableVisibleRows = useMemo(() => visibleTableRows(rows, tableExpandedPaths, search.toLocaleLowerCase()), [rows, tableExpandedPaths, search]);
+  // 输入框即时更新，昂贵的递归搜索使用延迟值，避免大 JSON 输入时阻塞按键反馈。
+  const deferredSearch = useDeferredValue(search);
+  // 搜索只在有内容时执行；结果同时驱动树形路径过滤和表格行裁剪。
+  const searchState = useMemo(() => parseResult.ok && deferredSearch.trim() !== "" ? searchJsonPaths(parseResult.value, deferredSearch) : undefined, [deferredSearch, parseResult]);
+  // 搜索展开是临时叠加状态，不污染用户手动维护的展开集合。
+  const effectiveExpandedPaths = useMemo(() => {
+    if (searchState === undefined) return expandedPaths;
+    return new Set([...expandedPaths, ...searchState.expandedPaths]);
+  }, [expandedPaths, searchState]);
+  // 表格视图同样叠加搜索展开路径，确保命中的深层行在表格中可见。
+  const effectiveTableExpandedPaths = useMemo(() => {
+    if (searchState === undefined) return tableExpandedPaths;
+    return new Set([...tableExpandedPaths, ...searchState.expandedPaths]);
+  }, [searchState, tableExpandedPaths]);
+  // 只有表格视图需要先扁平化整棵树，其他视图不承担这份成本。
+  const rows = useMemo(() => parseResult.ok && activeView === "table" ? flattenJsonValue(parseResult.value) : [], [activeView, parseResult]);
+  // 统计信息只随解析结果变化，并与视图切换解耦。
+  const stats = useMemo(() => parseResult.ok ? jsonStats(parseResult.value) : undefined, [parseResult]);
+  // 基于展开状态和搜索命中裁剪可见行，供表格渲染与图片导出复用。
+  const tableRows = useMemo(
+    () => visibleTableRows(rows, effectiveTableExpandedPaths, searchState?.matchingPaths),
+    [effectiveTableExpandedPaths, rows, searchState],
+  );
+  // DOM 只接收有界行数，完整结果仅用于展示“共 N 行”的提示。
+  const tableVisibleRows = useMemo(() => tableRows.slice(0, JSON_PREVIEW_RENDER_LIMIT), [tableRows]);
+  const tableRowsTruncated = tableRows.length > JSON_PREVIEW_RENDER_LIMIT;
   const parseError = parseResult.ok ? "" : parseResult.error;
 
-  const updateInput = (value: string) => {
+  /** 更新输入文本；编辑器连续输入可延迟 120 ms 解析，预填、导入和清空则立即生效。 */
+  const updateInput = (value: string, defer = false) => {
     setInputText(value);
-    const next = parseJsonPreviewText(value);
-    setParseResult(next);
-    setSelectedPath("$");
-    const searchPaths = next.ok ? expandedPathsForSearch(next.value, search) : new Set<string>();
-    const nextExpandedPaths = next.ok ? defaultExpandedPaths(next.value) : new Set(["$"]);
-    searchPaths.forEach((path) => nextExpandedPaths.add(path));
-    setExpandedPaths(nextExpandedPaths);
-    setTableExpandedPaths(new Set(["$", ...searchPaths]));
+    // 解析会重建展开集合和派生状态，因此防抖回调只处理最后一次输入值。
+    const applyInput = () => {
+      const next = parseJsonPreviewText(value);
+      setParseResult(next);
+      setSelectedPath("$");
+      const nextExpandedPaths = next.ok ? defaultExpandedPaths(next.value) : new Set(["$"]);
+      setExpandedPaths(nextExpandedPaths);
+      setTableExpandedPaths(new Set(["$"]));
+    };
+    // 立即执行路径必须取消尚未触发的旧解析，防止旧文本稍后覆盖新内容。
+    if (parseTimerRef.current !== undefined) window.clearTimeout(parseTimerRef.current);
+    if (!defer) {
+      parseTimerRef.current = undefined;
+      applyInput();
+      return;
+    }
+    parseTimerRef.current = window.setTimeout(() => {
+      parseTimerRef.current = undefined;
+      applyInput();
+    }, JSON_INPUT_DEBOUNCE_MS);
   };
 
+  /** 只更新搜索框原始值；昂贵搜索由 useDeferredValue 延后执行。 */
   const updateSearch = (value: string) => {
     setSearch(value);
-    if (!parseResult.ok || value === "") return;
-    const searchPaths = expandedPathsForSearch(parseResult.value, value);
-    setExpandedPaths((current) => new Set([...current, ...searchPaths]));
-    setTableExpandedPaths((current) => new Set([...current, ...searchPaths]));
   };
 
   useEffect(() => {
     prefillGuardRef.current?.(prefillText, updateInput, onPrefillApplied);
   }, [prefillText, onPrefillApplied]);
+
+  // 页面卸载时清除防抖计时器，避免延迟回调更新已卸载组件。
+  useEffect(() => () => {
+    if (parseTimerRef.current !== undefined) window.clearTimeout(parseTimerRef.current);
+  }, []);
 
   const importFile = async (file: File | undefined) => {
     if (file === undefined) return;
@@ -573,9 +659,10 @@ export function JsonPreviewPage({ prefillText, onPrefillApplied }: { prefillText
         type: jsonPreviewType(parseResult.value),
         depth: 0,
       };
-      const rootExpanded = expandedPaths.has("$");
+      const rootExpanded = effectiveExpandedPaths.has("$");
+      // 导出复用当前可见路径和搜索命中集合，确保图片内容与屏幕预览一致。
       const visibleRows = activeView === "tree"
-        ? [rootRow, ...(rootExpanded ? visibleTableRows(rows, expandedPaths, search.toLocaleLowerCase()) : [])]
+        ? [rootRow, ...(rootExpanded ? visibleTableRows(flattenJsonValue(parseResult.value), effectiveExpandedPaths, searchState?.matchingPaths) : [])]
         : activeView === "table" ? tableVisibleRows : [];
       const { canvas, scaled } = createJsonPreviewCanvas({
         preview,
@@ -585,7 +672,7 @@ export function JsonPreviewPage({ prefillText, onPrefillApplied }: { prefillText
         visibleRows,
         selectedPath,
         search,
-        stats: stats ?? jsonStats(parseResult.value, rows),
+        stats: stats ?? jsonStats(parseResult.value),
       });
       const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
       if (blob === null || blob.type !== "image/png") throw new Error("图片格式无效");
@@ -611,7 +698,8 @@ export function JsonPreviewPage({ prefillText, onPrefillApplied }: { prefillText
 
   const expandAll = () => {
     if (!parseResult.ok) return;
-    const allPaths = defaultExpandedPaths(parseResult.value);
+    // “全部展开”是显式用户操作，允许一次性遍历整个 JSON 树。
+    const allPaths = allContainerPaths(parseResult.value);
     setExpandedPaths(allPaths);
     setTableExpandedPaths(allPaths);
   };
@@ -631,7 +719,7 @@ export function JsonPreviewPage({ prefillText, onPrefillApplied }: { prefillText
         </div>
         {isEditorOpen && <div className="json-preview-input-editor">
           <div className="json-preview-card-actions"><input ref={fileInputRef} className="json-preview-file-input" type="file" accept=".json,.txt,application/json,text/plain" aria-label="导入 JSON 文件" onChange={(event) => { void importFile(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /><button className="secondary-button" type="button" onClick={() => fileInputRef.current?.click()}>导入文件</button><button className="secondary-button" type="button" disabled={!parseResult.ok} onClick={formatInput}>格式化</button><button className="primary-button" type="button" disabled={!parseResult.ok} onClick={copyFormatted}>复制格式化 JSON</button><button className="secondary-button" type="button" onClick={clearInput}>清空</button></div>
-          <textarea className="json-preview-input" aria-label="输入 JSON" value={inputText} onChange={(event) => updateInput(event.target.value)} spellCheck={false} />
+          <textarea className="json-preview-input" aria-label="输入 JSON" value={inputText} onChange={(event) => updateInput(event.target.value, true)} spellCheck={false} />
           <div className="json-preview-input-footer"><span>支持粘贴带反斜杠的响应字符串</span><span>{inputText.length.toLocaleString("zh-CN")} 字符</span></div>
         </div>}
       </section>
@@ -642,8 +730,8 @@ export function JsonPreviewPage({ prefillText, onPrefillApplied }: { prefillText
         </div>
         {parseResult.ok && stats ? <div className="json-preview-summary"><div><span>根节点</span><strong>{stats.rootType}</strong></div><div><span>字段数</span><strong>{stats.fields}</strong></div><div><span>数组</span><strong>{stats.arrays}</strong></div><div><span>解析状态</span><strong className="good">&lt;1ms</strong></div></div> : <div className="json-preview-error-box"><strong>无法展示数据</strong><span>{parseError}</span></div>}
         {parseResult.ok && activeView !== "raw" && <div className="json-preview-toolbar"><input aria-label="过滤字段或值" value={search} onChange={(event) => updateSearch(event.target.value)} placeholder="⌕ 过滤字段或值" /><div><button className="small-button" type="button" onClick={expandAll}>全部展开</button><button className="small-button" type="button" onClick={collapseAll}>全部收起</button></div></div>}
-        {parseResult.ok && activeView === "tree" && <div className="json-preview-tree" role="tree"><TreeNode keyLabel="$" path="$" value={parseResult.value} depth={0} expandedPaths={expandedPaths} search={search} selectedPath={selectedPath} onSelect={setSelectedPath} onToggle={togglePath} /></div>}
-        {parseResult.ok && activeView === "table" && <div className="json-preview-table-wrap"><table className="json-preview-table"><thead><tr><th>字段 / 索引</th><th>值</th><th>类型</th></tr></thead><tbody>{tableVisibleRows.map((row) => { const expandable = row.type === "object" || row.type === "array"; const expanded = tableExpandedPaths.has(row.path); return <tr key={row.path} className={selectedPath === row.path ? "selected" : ""} aria-expanded={expandable ? expanded : undefined} onClick={() => { setSelectedPath(row.path); if (expandable) toggleTablePath(row.path); }}><td><div className="json-preview-table-path" style={{ paddingLeft: `${row.depth * 18}px` }}>{expandable ? <button className="json-preview-table-toggle" type="button" aria-label={expanded ? "收起对象" : "展开对象"} onClick={(event) => { event.stopPropagation(); toggleTablePath(row.path); }}>{expanded ? "⌄" : "›"}</button> : <span className="json-preview-table-toggle empty">·</span>}<span title={row.path}>{row.key}</span></div></td><td title={typeof row.value === "string" ? row.value : undefined}>{displayValue(row.value)}</td><td>{typeLabel(row.type)}</td></tr>; })}</tbody></table></div>}
+        {parseResult.ok && activeView === "tree" && <div className="json-preview-tree" role="tree"><TreeNode keyLabel="$" path="$" value={parseResult.value} depth={0} expandedPaths={effectiveExpandedPaths} visiblePaths={searchState?.matchingPaths} selectedPath={selectedPath} onSelect={setSelectedPath} onToggle={togglePath} /></div>}
+        {parseResult.ok && activeView === "table" && <div className="json-preview-table-wrap"><table className="json-preview-table"><thead><tr><th>字段 / 索引</th><th>值</th><th>类型</th></tr></thead><tbody>{tableVisibleRows.map((row) => { const expandable = row.type === "object" || row.type === "array"; const expanded = effectiveTableExpandedPaths.has(row.path); return <tr key={row.path} className={selectedPath === row.path ? "selected" : ""} aria-expanded={expandable ? expanded : undefined} onClick={() => { setSelectedPath(row.path); if (expandable) toggleTablePath(row.path); }}><td><div className="json-preview-table-path" style={{ paddingLeft: `${row.depth * 18}px` }}>{expandable ? <button className="json-preview-table-toggle" type="button" aria-label={expanded ? "收起对象" : "展开对象"} onClick={(event) => { event.stopPropagation(); toggleTablePath(row.path); }}>{expanded ? "⌄" : "›"}</button> : <span className="json-preview-table-toggle empty">·</span>}<span title={row.path}>{row.key}</span></div></td><td title={typeof row.value === "string" ? row.value : undefined}>{displayValue(row.value)}</td><td>{typeLabel(row.type)}</td></tr>; })}</tbody></table>{tableRowsTruncated && <p className="json-preview-tip" role="status"><span>ⓘ</span>仅渲染前 {JSON_PREVIEW_RENDER_LIMIT} 行（共 {tableRows.length} 行），可使用过滤缩小结果范围。</p>}</div>}
         {parseResult.ok && activeView === "raw" && <pre className="json-preview-raw">{parseResult.formatted}</pre>}
         {parseResult.ok && <p className="json-preview-tip"><span>ⓘ</span>{activeView === "table" ? "点击对象或数组行可展开子字段；点击字段可查看当前节点。" : activeView === "tree" ? "点击字段可查看当前节点；长字符串默认截断，悬停可查看完整值。数组和对象会显示节点数量。" : "可在此查看格式化 JSON 原文。"}</p>}
       </section>

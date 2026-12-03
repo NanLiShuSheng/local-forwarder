@@ -4,7 +4,7 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { LogPanel } from "../../src/renderer/components/LogPanel";
-import { ActivityPage, isSameActivityLogEntry } from "../../src/renderer/components/WorkspacePages";
+import { ActivityPage, activityVisibleCountForTarget, isSameActivityLogEntry } from "../../src/renderer/components/WorkspacePages";
 import { WorkspaceDock } from "../../src/renderer/components/WorkspaceChrome";
 import type { LogEntry } from "../../src/shared/contracts";
 
@@ -139,6 +139,39 @@ test("activity focus requests highlight and reveal the matching record", async (
   assert.match(source, /setQuery\(""\);[\s\S]*?setKind\("all"\)/);
   assert.match(source, /focusedRowRef\.current[\s\S]*?scrollIntoView\(\{ block: "center", behavior: "auto" \}\)/);
   assert.match(source, /row\.focus\(\{ preventScroll: true \}\)/);
+});
+
+/** 验证 240 条匹配日志只渲染首屏 200 行，并显示继续加载的“显示更多”入口。 */
+test("activity renders a bounded first page instead of every matching log", () => {
+  const logs = Array.from({ length: 240 }, (_, index): LogEntry => ({
+    ...responseLog,
+    timestamp: `2026-11-23T10:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}.000Z`,
+    message: `GET /api/item-${index}`,
+    requestPath: `/api/item-${index}`,
+  }));
+  const markup = renderToStaticMarkup(createElement(ActivityPage, {
+    logs,
+    onClear: async () => true,
+    onInspect: () => undefined,
+    onFillJson: () => undefined,
+    onQuickMock: () => undefined,
+  }));
+
+  assert.equal((markup.match(/lf-act-time/g) ?? []).length, 200);
+  assert.match(markup, /显示更多/);
+});
+
+/** 验证聚焦最新日志保持 200 条首屏，而聚焦更早日志时扩展到足以包含目标的 240 条。 */
+test("activity focus expands the first page when the target is older than it", () => {
+  const logs = Array.from({ length: 240 }, (_, index): LogEntry => ({
+    ...responseLog,
+    timestamp: `2026-11-23T10:00:${String(index % 60).padStart(2, "0")}.000Z`,
+    message: `GET /api/item-${index}`,
+    requestPath: `/api/item-${index}`,
+  }));
+
+  assert.equal(activityVisibleCountForTarget(logs, logs.at(-1)), 200);
+  assert.equal(activityVisibleCountForTarget(logs, logs[0]), 240);
 });
 
 test("App routes every log JSON action through the shared JSON prefill and closes the console", async () => {

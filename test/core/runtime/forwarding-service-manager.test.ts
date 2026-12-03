@@ -398,6 +398,49 @@ test("routes automatic login capture into the selected proxy cache", async () =>
   assert.equal(manager.getLoginCache("second").SESSIONNO, undefined);
 });
 
+/** 验证防抖窗口内多次登录缓存更新只落盘一次，且最后一次值完整保留。 */
+test("coalesces workspace persistence for rapid login cache captures", async () => {
+  const workspace = workspaceWithTwoInstances();
+  const captures: Array<(values: Record<string, string>) => void> = [];
+  let saves = 0;
+  const manager = new ForwardingServiceManager({
+    workspace,
+    loginPersistDelayMs: 10,
+    workspaceStore: { save: async () => { saves += 1; } },
+    serviceFactory: (config, persistence, options) => {
+      if (options?.onLoginValuesChanged !== undefined) captures.push(options.onLoginValuesChanged);
+      return fakeFactory()(config, persistence);
+    },
+  });
+
+  captures[0]?.({ SESSIONNO: "1" });
+  captures[0]?.({ TOKEN: "captured" });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+
+  assert.equal(saves, 1);
+  assert.deepEqual(manager.getLoginCache("first"), { SESSIONNO: "1", TOKEN: "captured" });
+});
+
+/** 验证关闭管理器会立即冲刷尚未到期的登录缓存写入，避免进程退出丢数据。 */
+test("flushes deferred login cache persistence when the manager closes", async () => {
+  const captures: Array<(values: Record<string, string>) => void> = [];
+  let savedWorkspace: ProxyWorkspace | undefined;
+  const manager = new ForwardingServiceManager({
+    workspace: workspaceWithTwoInstances(),
+    loginPersistDelayMs: 60_000,
+    workspaceStore: { save: async (workspace) => { savedWorkspace = workspace; } },
+    serviceFactory: (config, persistence, options) => {
+      if (options?.onLoginValuesChanged !== undefined) captures.push(options.onLoginValuesChanged);
+      return fakeFactory()(config, persistence);
+    },
+  });
+
+  captures[0]?.({ TOKEN: "pending" });
+  await manager.close();
+
+  assert.equal(savedWorkspace?.instances.find((instance) => instance.id === "first")?.loginCache.TOKEN, "pending");
+});
+
 test("clears logs on the currently selected proxy instance", async () => {
   const clearedPorts: number[] = [];
   const manager = new ForwardingServiceManager({

@@ -170,6 +170,42 @@ test("encryptDirectory always processes every eligible file and cleans temporary
   }
 });
 
+/** 验证并发上限为 2 时至少两个编码器能同时运行，且所有文件最终仍完成编码。 */
+test("encryptDirectory runs independent file encoders with bounded concurrency", async () => {
+  const fixture = await makeFixture();
+  try {
+    const gatePath = path.join(fixture.root, "encoder-gate");
+    const concurrentEncoder = path.join(fixture.root, "concurrent-encoder.mjs");
+    await writeFile(gatePath, "");
+    await writeFile(concurrentEncoder, [
+      'import { appendFile, copyFile, readFile } from "node:fs/promises";',
+      "const gatePath = process.argv[2];",
+      "const sourcePath = process.argv[3];",
+      'await appendFile(gatePath, "started\\n");',
+      "let starts = 0;",
+      "for (let attempt = 0; attempt < 100; attempt += 1) {",
+      '  starts = (await readFile(gatePath, "utf8")).trim().split("\\n").filter(Boolean).length;',
+      "  if (starts >= 2) break;",
+      "  await new Promise((resolve) => setTimeout(resolve, 10));",
+      "}",
+      'if (starts < 2) throw new Error("encoders did not overlap");',
+      'await copyFile(sourcePath, sourcePath + ".d");',
+    ].join("\n"));
+
+    const result = await encryptDirectory({
+      ...fixture,
+      encoderArgs: [concurrentEncoder, gatePath],
+      concurrency: 2,
+    });
+
+    assert.equal(result.processedFiles, 3);
+    assert.equal((await readFile(gatePath, "utf8")).trim().split("\n").length, 3);
+  } finally {
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+/** 验证取消信号会中止正在运行的编码器、停止后续文件，并清理临时文件；固定并发为 1 以隔离取消行为。 */
 test("encryptDirectory aborts the active encoder and stops processing remaining files", async () => {
   const fixture = await makeFixture();
   try {
@@ -190,6 +226,7 @@ test("encryptDirectory aborts the active encoder and stops processing remaining 
       encoderPath: process.execPath,
       encoderArgs: [waitingEncoder, fixture.counterPath],
       signal: controller.signal,
+      concurrency: 1,
     }).then(() => undefined, (error: unknown) => error);
 
     await waitForFile(startedPath);

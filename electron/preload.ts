@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { AppConfig, DecryptionDirectoryKind, DecryptionPreferencesPatch, DecryptionProgress, EncryptionDirectoryKind, EncryptionMode, EncryptionPreferencesPatch, EncryptionProgress, ForwarderApi, UpdateState } from "../src/shared/contracts";
+import type { AppConfig, DecryptionDirectoryKind, DecryptionPreferencesPatch, DecryptionProgress, EncryptionDirectoryKind, EncryptionMode, EncryptionPreferencesPatch, EncryptionProgress, ForwarderApi, LogUpdate, UpdateState } from "../src/shared/contracts";
 
 const IPC_CHANNELS = {
   getConfig: "config:get",
@@ -50,6 +50,8 @@ const IPC_CHANNELS = {
   stopAll: "runtime:stop-all",
   status: "runtime:status",
   logs: "runtime:logs",
+  // 与主进程保持一致，供渲染进程按 revision 拉取日志增量。
+  logUpdates: "runtime:logs:updates",
   clearLogs: "runtime:logs:clear",
   trackUsageEvent: "analytics:event",
 } as const;
@@ -115,6 +117,8 @@ const api: ForwarderApi = {
   stopAll: () => ipcRenderer.invoke(IPC_CHANNELS.stopAll),
   status: () => ipcRenderer.invoke(IPC_CHANNELS.status),
   logs: () => ipcRenderer.invoke(IPC_CHANNELS.logs),
+  // preload 只透传 revision，主进程负责安全整数和游标边界校验。
+  logUpdates: (revision: number) => ipcRenderer.invoke(IPC_CHANNELS.logUpdates, revision) as Promise<LogUpdate>,
   clearLogs: () => ipcRenderer.invoke(IPC_CHANNELS.clearLogs),
   trackUsageEvent: (event) => ipcRenderer.invoke(IPC_CHANNELS.trackUsageEvent, event),
 };

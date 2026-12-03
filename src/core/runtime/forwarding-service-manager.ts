@@ -1,11 +1,12 @@
 import crypto from "node:crypto";
 import path from "node:path";
-import type { AppConfig, CopyMockRulesResult, LogEntry, ProxyInstance, ProxyInstanceSummary, ProxyWorkspace, RuntimeStatus } from "../../shared/contracts";
+import type { AppConfig, CopyMockRulesResult, LogEntry, LogUpdate, ProxyInstance, ProxyInstanceSummary, ProxyWorkspace, RuntimeStatus } from "../../shared/contracts";
 import { createDefaultConfig } from "../config/model";
 import { mergeMockRulesForEnvironment } from "../../shared/mock-rules";
 import { ForwardingService, type ForwardingServiceOptions } from "./forwarding-service";
 import { createTztCodecPool, type TztCodec } from "../tcp/tzt-codec";
 
+/** 管理器操作的代理服务抽象，用于隔离真实运行时与测试替身。 */
 export interface ManagedForwardingService {
   start(): Promise<RuntimeStatus>;
   stop(): Promise<RuntimeStatus>;
@@ -13,6 +14,8 @@ export interface ManagedForwardingService {
   getConfig(): AppConfig;
   saveConfig(config: AppConfig): Promise<void>;
   getLogs(): LogEntry[];
+  /** 新实现提供的日志增量读取；旧实现缺失时由管理器回退到全量读取。 */
+  getLogsAfter?(revision: number): LogUpdate;
   clearLogs(): void;
   recordLog(entry: LogEntry): void;
   mergeLocalValues(values: Record<string, string>): void;
@@ -29,11 +32,14 @@ interface WorkspacePersistence {
   save(workspace: ProxyWorkspace): Promise<void>;
 }
 
+/** 转发服务管理器构造参数。 */
 export interface ForwardingServiceManagerOptions {
   workspace: ProxyWorkspace;
   workspaceStore: WorkspacePersistence;
   serviceFactory?: (config: AppConfig, configStore: ForwardingServiceOptions["configStore"], options?: Pick<ForwardingServiceOptions, "onLoginValuesChanged">) => ManagedForwardingService;
   defaultCacheRoot?: string;
+  /** 登录缓存落盘防抖时间，单位为毫秒；测试可缩短，生产默认 250 ms。 */
+  loginPersistDelayMs?: number;
 }
 
 function clone<T>(value: T): T {
@@ -60,15 +66,21 @@ export class ForwardingServiceManager {
   private workspace: ProxyWorkspace;
   private readonly workspaceStore: WorkspacePersistence;
   private readonly defaultCacheRoot: string | undefined;
+  /** 合并短时间内的自动登录捕获，避免每个字段触发一次工作区写入。 */
+  private readonly loginPersistDelayMs: number;
   private readonly serviceFactory: NonNullable<ForwardingServiceManagerOptions["serviceFactory"]>;
   private readonly codec: TztCodec;
   private readonly services = new Map<string, ManagedForwardingService>();
   private saveQueue: Promise<void> = Promise.resolve();
+  /** 等待中的登录缓存防抖定时器；关闭时必须显式 flush。 */
+  private deferredPersistTimer: ReturnType<typeof setTimeout> | undefined;
 
+  /** 创建工作区服务，并把登录缓存写入延迟限制为至少 1 ms。 */
   public constructor(options: ForwardingServiceManagerOptions) {
     this.workspace = this.normalizeWorkspace(options.workspace);
     this.workspaceStore = options.workspaceStore;
     this.defaultCacheRoot = options.defaultCacheRoot;
+    this.loginPersistDelayMs = Math.max(1, options.loginPersistDelayMs ?? 250);
     this.codec = createTztCodecPool();
     this.serviceFactory = options.serviceFactory ?? ((config, configStore) => new ForwardingService({ config, configStore, codec: this.codec }));
     for (const instance of this.workspace.instances) {
@@ -225,6 +237,15 @@ export class ForwardingServiceManager {
     return this.requireService(id).getLogs();
   }
 
+  /** 读取当前实例的日志增量；为旧服务实现保留一次性全量回退。 */
+  public getLogsAfter(revision: number, id = this.workspace.selectedInstanceId): LogUpdate {
+    const service = this.requireService(id);
+    if (service.getLogsAfter !== undefined) return service.getLogsAfter(revision);
+    // 旧实现没有 revision 信息，只能要求渲染端以本次结果整体替换。
+    const entries = service.getLogs();
+    return { revision: entries.length, entries, reset: true };
+  }
+
   public clearLogs(id = this.workspace.selectedInstanceId): void {
     this.requireService(id).clearLogs();
   }
@@ -309,11 +330,15 @@ export class ForwardingServiceManager {
     await this.persist();
   }
 
+  /**
+   * 合并自动捕获的登录值，并合并短时间内的磁盘写入。
+   * 运行时值立即更新，持久化延迟到定时器或 close() 时执行。
+   */
   public mergeLoginCache(values: Record<string, string>, id = this.workspace.selectedInstanceId): void {
     const instance = this.requireInstance(id);
     instance.loginCache = { ...(instance.loginCache ?? {}), ...values };
     this.applyRuntimeValues(instance);
-    void this.persist();
+    this.scheduleLoginPersistence();
   }
 
   public async stopAll(): Promise<void> {
@@ -322,9 +347,32 @@ export class ForwardingServiceManager {
     }
   }
 
+  /** 关闭前先刷新待写工作区，再停止所有代理并释放共享编解码器。 */
   public async close(): Promise<void> {
+    await this.flushDeferredPersistence();
+    // 定时器可能已经触发但保存队列仍在执行，必须等待最后一次快照落盘。
+    await this.saveQueue.catch(() => undefined);
     await this.stopAll();
     await this.codec.close?.();
+  }
+
+  /** 首次捕获时启动防抖窗口；窗口内后续捕获只更新内存快照。 */
+  private scheduleLoginPersistence(): void {
+    if (this.deferredPersistTimer !== undefined) return;
+    this.deferredPersistTimer = setTimeout(() => {
+      this.deferredPersistTimer = undefined;
+      // 后台保存失败不能产生未处理的 rejection，下一次捕获或关闭仍可重试。
+      void this.persist().catch(() => undefined);
+    }, this.loginPersistDelayMs);
+    this.deferredPersistTimer.unref?.();
+  }
+
+  /** 在应用退出前取消待执行定时器并立即保存当前工作区。 */
+  private async flushDeferredPersistence(): Promise<void> {
+    if (this.deferredPersistTimer === undefined) return;
+    clearTimeout(this.deferredPersistTimer);
+    this.deferredPersistTimer = undefined;
+    await this.persist().catch(() => undefined);
   }
 
   private currentInstance(): ProxyInstance {

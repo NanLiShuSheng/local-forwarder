@@ -11,8 +11,14 @@ import { matchMockRule, writeMockResponse } from "../mock/mock-rule";
 import type { TztCodec } from "../tcp/tzt-codec";
 import { matchRule, parseTarget, substituteVariables } from "../routing/rule-matcher";
 
+/** 单次请求体上限（16 MiB）；超出时直接返回 413，避免占用主进程内存。 */
 const MAX_BODY_SIZE = 16 * 1024 * 1024;
-const MAX_LOG_DETAIL_SIZE = 256 * 1024;
+/** 单条日志最多保留的请求或响应明细（128 KiB）；超出部分只记录总字节数。 */
+const MAX_LOG_DETAIL_SIZE = 128 * 1024;
+/** 上游文本响应默认先缓冲到 2 MiB，超过后切换为流式透传。 */
+const DEFAULT_RESPONSE_BUFFER_THRESHOLD_BYTES = 2 * 1024 * 1024;
+/** 静态资源进程内缓存总上限（64 MiB），按 LRU 淘汰控制长期内存占用。 */
+const STATIC_ASSET_CACHE_BYTES = 64 * 1024 * 1024;
 
 export interface TcpBridgeLike {
   request(target: { host: string; port: number }, query: Record<string, string>): Promise<Record<string, unknown>>;
@@ -24,6 +30,7 @@ export interface TcpBridgeStream {
   cancel: () => void;
 }
 
+/** HTTP 代理的监听、路由、缓存与日志配置。 */
 export interface HttpProxyOptions {
   bindHost: string;
   port: number;
@@ -39,6 +46,8 @@ export interface HttpProxyOptions {
   decodeStaticDResources?: boolean;
   headStaticResponses?: boolean;
   logAllRequests?: boolean;
+  /** 上游响应缓冲阈值（字节）；非负有限值生效，否则使用默认值。 */
+  responseBufferThresholdBytes?: number;
   rules: ForwardRule[];
   mockRules?: MockRule[];
   localValues?: Record<string, string>;
@@ -79,6 +88,57 @@ class RequestTooLargeError extends Error {}
 interface ResponseCapture {
   chunks: Buffer[];
   totalBytes: number;
+}
+
+/** 上游中继的可预期失败；携带返回给客户端的 HTTP 状态码，默认 502。 */
+class UpstreamRelayError extends Error {
+  public constructor(message: string, public readonly statusCode = 502) {
+    super(message);
+  }
+}
+
+/**
+ * 以总字节数为上限的 LRU Buffer 缓存。
+ * Map 的插入顺序表示最近使用顺序，单值超过总上限时不会写入，避免一次大文件淘汰全部热点资源。
+ */
+class LruBufferCache {
+  /** 缓存项按最近使用顺序保存在 Map 中。 */
+  private readonly entries = new Map<string, Buffer>();
+  /** 当前所有缓存项的字节总数。 */
+  private totalBytes = 0;
+
+  /** @param maxBytes 缓存总字节上限；超过上限的单值不会写入。 */
+  public constructor(private readonly maxBytes: number) {}
+
+  /** 读取缓存；命中后移到 Map 尾部，未命中返回 undefined。 */
+  public get(key: string): Buffer | undefined {
+    const value = this.entries.get(key);
+    if (value === undefined) return undefined;
+    this.entries.delete(key);
+    this.entries.set(key, value);
+    return value;
+  }
+
+  /** 写入或刷新缓存，并在超出总字节上限时淘汰最旧项。 */
+  public set(key: string, value: Buffer): void {
+    this.delete(key);
+    if (value.length > this.maxBytes) return;
+    while (this.totalBytes + value.length > this.maxBytes) {
+      const oldest = this.entries.entries().next().value as [string, Buffer] | undefined;
+      if (oldest === undefined) break;
+      this.delete(oldest[0]);
+    }
+    this.entries.set(key, value);
+    this.totalBytes += value.length;
+  }
+
+  /** 删除指定缓存项，并同步扣减已占用字节数。 */
+  public delete(key: string): void {
+    const existing = this.entries.get(key);
+    if (existing === undefined) return;
+    this.totalBytes -= existing.length;
+    this.entries.delete(key);
+  }
 }
 
 function requestTypeFor(request: IncomingMessage): LogEntry["requestType"] {
@@ -142,11 +202,42 @@ function requestParamsFor(request: IncomingMessage, body: Buffer): string {
   return truncateLogDetail(`${requestLine}\n\n${body.toString("utf8")}`);
 }
 
+/** 将拦截到的响应转换为日志文本；压缩和二进制响应只记录字节数，避免错误解码与日志膨胀。 */
 function responseDataFor(response: ServerResponse, capture: ResponseCapture): string {
   if (capture.totalBytes === 0) return "";
   const contentType = String(response.getHeader("content-type") ?? "").toLowerCase();
+  // 日志捕获的是原始网络字节，不能把压缩内容直接按 UTF-8 展示。
+  if (String(response.getHeader("content-encoding") ?? "").length > 0) return `[压缩响应，共 ${capture.totalBytes} 字节]`;
   if (contentType.length > 0 && !/(text|json|javascript|xml|x-www-form-urlencoded)/i.test(contentType)) return `[二进制响应，共 ${capture.totalBytes} 字节]`;
   return truncateLogDetail(Buffer.concat(capture.chunks).toString("utf8"), capture.totalBytes);
+}
+
+/**
+ * 复制可安全透传的上游响应头。
+ * 连接级头由当前 ServerResponse 重新协商；content-encoding 和 content-length 保留，确保客户端按原始字节解码。
+ */
+function passThroughResponseHeaders(headers: IncomingHttpHeaders): Record<string, string | string[]> {
+  const output: Record<string, string | string[]> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (value === undefined || ["connection", "keep-alive", "transfer-encoding"].includes(key.toLowerCase())) continue;
+    output[key] = value;
+  }
+  return output;
+}
+
+/** 判断 Content-Type 是否应按二进制立即透传；缺失类型时返回 false，以保留小文本响应处理能力。 */
+function isBinaryContentType(contentType: string | string[] | undefined): boolean {
+  const header = Array.isArray(contentType) ? contentType.join(",") : contentType ?? "";
+  return header.length > 0 && !/(text|json|javascript|xml|x-www-form-urlencoded|event-stream)/i.test(header);
+}
+
+/** 仅把合法的非负安全整数 Content-Length 转为 number；缺失、多值取首项，非法值返回 undefined。 */
+function numericContentLength(headers: IncomingHttpHeaders): number | undefined {
+  const raw = headers["content-length"];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (value === undefined || !/^\d+$/.test(value)) return undefined;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : undefined;
 }
 
 function asMutable(values: Record<string, string> | undefined): Record<string, string> {
@@ -448,6 +539,12 @@ export class HttpProxy {
   private readonly accounts: Record<string, Record<string, string>>;
   private server: http.Server | undefined;
   private readonly outboundRequests = new Set<http.ClientRequest>();
+  /** 静态文件及其派生转换结果的进程内 LRU 缓存。 */
+  private readonly staticAssets = new LruBufferCache(STATIC_ASSET_CACHE_BYTES);
+  /** 正在加载的静态资源；相同 key 的并发请求共享同一次读取和转换。 */
+  private readonly staticAssetLoads = new Map<string, Promise<Buffer>>();
+  /** 项目目录的 realpath 结果；目录恢复后失败缓存会自动清除以便重试。 */
+  private projectRootPromise: Promise<string> | undefined;
   private stats: HttpProxyStats = { requestCount: 0, successCount: 0, totalDurationMs: 0, tcpConnections: 0 };
 
   public constructor(options: HttpProxyOptions) {
@@ -497,6 +594,45 @@ export class HttpProxy {
     return { localValues: this.localValues, mapValues: this.mapValues, fileValues: this.fileValues };
   }
 
+  /** 获取并复用项目根目录的 realpath 结果，避免每个静态请求重复解析路径。 */
+  private projectRoot(): Promise<string> {
+    if (this.projectRootPromise === undefined) {
+      const projectPath = this.options.projectPath;
+      if (projectPath === undefined) return Promise.reject(new Error("project path is not configured"));
+      this.projectRootPromise = realpath(projectPath).catch((error) => {
+        // 目录暂时不可用时不能缓存失败结果，否则恢复后仍会持续返回旧错误。
+        this.projectRootPromise = undefined;
+        throw error;
+      });
+    }
+    return this.projectRootPromise;
+  }
+
+  /**
+   * 读取静态资源并写入 LRU 缓存；同一 key 的并发加载共享 Promise。
+   * 仅成功结果会进入缓存，失败不会留下永久 in-flight 记录。
+   */
+  private async cachedAsset(key: string, loader: () => Promise<Buffer>): Promise<Buffer> {
+    const cached = this.staticAssets.get(key);
+    if (cached !== undefined) return cached;
+    const pending = this.staticAssetLoads.get(key);
+    // 同一文件的高频并发请求只执行一次 readFile、解密和脚本重写。
+    if (pending !== undefined) return pending;
+    // 加载成功后直接进入共享 LRU；失败会由 finally 清理 in-flight 记录。
+    const load = (async () => {
+      const data = await loader();
+      this.staticAssets.set(key, data);
+      return data;
+    })();
+    this.staticAssetLoads.set(key, load);
+    try {
+      return await load;
+    } finally {
+      // 只有仍对应当前加载时才删除，防止后续同 key 任务被误清理。
+      if (this.staticAssetLoads.get(key) === load) this.staticAssetLoads.delete(key);
+    }
+  }
+
   public deleteFileValue(filename: string): void {
     const wanted = filename.toUpperCase();
     for (const key of Object.keys(this.fileValues)) {
@@ -532,7 +668,9 @@ export class HttpProxy {
     const requestType = requestTypeFor(request);
     const requestPath = requestPathFor(request.url);
     const longLived = isLongLivedRequest(request, requestPath);
-    const responseCapture = longLived ? undefined : captureResponse(response);
+    const shouldRecord = shouldRecordRequest(requestType, requestPath, this.options.logAllRequests);
+    // 只有需要记录日志的请求才替换 write/end；普通静态请求不承担响应体复制成本。
+    let responseCapture = !longLived && this.options.onLog !== undefined && shouldRecord ? captureResponse(response) : undefined;
     this.stats.requestCount += 1;
     let requestBody: Buffer<ArrayBufferLike> = Buffer.alloc(0);
     let statusCode = 500;
@@ -547,6 +685,14 @@ export class HttpProxy {
       const body = await readBody(request);
       requestBody = body;
       const url = new URL(request.url ?? "/", "http://local-forwarder.invalid");
+      // 只匹配一次 Mock；后续捕获响应和实际写入 Mock 响应复用同一结果。
+      const mockCandidate = this.mockRules.length === 0
+        ? undefined
+        : matchMockRule(this.mockRules, request.method ?? "GET", url.pathname, isReqxmlMockPath(url.pathname) ? parseParams(request.url ?? "/", body) : undefined);
+      // Mock 命中本身需要写入日志，即使请求未命中 logAllRequests 也要采集响应体。
+      if (responseCapture === undefined && !longLived && this.options.onLog !== undefined && mockCandidate !== undefined) {
+        responseCapture = captureResponse(response);
+      }
       const actionResponse = legacyActionResponse(request.url ?? "/", request.headers.host);
       if (longLived) {
         await this.handleSse(request.url ?? "/reqsse", body, response, request.headers);
@@ -590,7 +736,7 @@ export class HttpProxy {
           response.end(value);
         }
         statusCode = response.statusCode;
-      } else if ((matchedMock = matchMockRule(this.mockRules, request.method ?? "GET", url.pathname, isReqxmlMockPath(url.pathname) ? parseParams(request.url ?? "/", body) : undefined)) !== undefined) {
+      } else if ((matchedMock = mockCandidate) !== undefined) {
         await writeMockResponse(response, request.method ?? "GET", matchedMock);
         statusCode = matchedMock.status;
       } else if (isHscommTcpRoute(url, request.url ?? "/", body, this.options.defaultDocument)) {
@@ -611,7 +757,7 @@ export class HttpProxy {
     } finally {
       const durationMs = Date.now() - started;
       this.stats.totalDurationMs += durationMs;
-      if (!longLived && responseCapture !== undefined && (matchedMock !== undefined || shouldRecordRequest(requestType, requestPath, this.options.logAllRequests))) {
+      if (!longLived && responseCapture !== undefined && (matchedMock !== undefined || shouldRecord)) {
         this.options.onLog?.({ timestamp: new Date().toISOString(), level: statusCode >= 500 ? "error" : "info", message: `${request.method ?? "GET"} ${request.url ?? "/"}`, direction: "inbound", protocol: "http", statusCode, durationMs, requestType: requestType ?? "http", requestPath, requestParams: requestParamsFor(request, requestBody), responseData: responseDataFor(response, responseCapture), ...(matchedMock === undefined ? {} : { mockRuleId: matchedMock.id, mockRuleName: matchedMock.name }) });
       }
     }
@@ -785,18 +931,12 @@ export class HttpProxy {
     const client = target.protocol === "https" ? https : http;
     await new Promise<void>((resolve) => {
       const outbound = this.trackOutbound(client.request({ hostname: target.host, port: target.port, path: outgoingPath, method, headers: outgoingHeaders, rejectUnauthorized: false }, (upstream) => {
-        const chunks: Buffer[] = [];
-        upstream.on("data", (chunk: Buffer) => chunks.push(chunk));
-        upstream.once("end", () => {
-          const data = uppercaseJsonKeys(
-            decodeResponseBody(Buffer.concat(chunks), typeof upstream.headers["content-encoding"] === "string" ? upstream.headers["content-encoding"] : undefined),
-            upstream.headers["content-type"],
-          );
-          this.captureLocalValues(data);
-          response.writeHead(upstream.statusCode ?? 502, cleanResponseHeaders(upstream.headers));
-          response.end(data);
-          resolve();
-        });
+        void this.relayUpstreamResponse(upstream, response).then(() => {
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        }, (error: unknown) => finish(error instanceof UpstreamRelayError ? error.statusCode : 502, error instanceof Error ? error.message : "upstream request failed"));
         upstream.once("error", () => finish(502, "upstream request failed"));
         upstream.once("aborted", () => finish(502, "upstream request failed"));
       }));
@@ -849,7 +989,7 @@ export class HttpProxy {
     const requestUrl = request.url ?? "/";
     let root: string;
     try {
-      root = await realpath(this.options.projectPath);
+      root = await this.projectRoot();
     } catch {
       return false;
     }
@@ -882,15 +1022,20 @@ export class HttpProxy {
       for (const candidate of candidates) {
         const info = await projectPathInfo(root, candidate, restrictSymlinks);
         if (info === undefined || !info.details.isFile()) continue;
-        let data: Buffer = Buffer.from(await readFile(info.absolute));
         const requestedEncodedPath = relative.toLowerCase().endsWith(".d");
         const resolvedEncodedFallback = candidate !== sourceRelative;
-        if (candidate.toLowerCase().endsWith(".d") && this.options.cacheCodec !== undefined && (this.options.decodeStaticDResources === true || requestedEncodedPath || resolvedEncodedFallback)) {
-          data = Buffer.from(await decodeCachedResource(candidate, data, this.options.cacheCodec, true));
-        }
-        if (!candidate.toLowerCase().endsWith(".d") || this.options.cacheCodec !== undefined) {
-          data = rewriteLegacyNavigationScript(candidate, data);
-        }
+        const encoded = candidate.toLowerCase().endsWith(".d");
+        const shouldDecode = encoded && this.options.cacheCodec !== undefined && (this.options.decodeStaticDResources === true || requestedEncodedPath || resolvedEncodedFallback);
+        const shouldRewrite = !encoded || this.options.cacheCodec !== undefined;
+        // 文件版本和转换开关共同组成缓存键，文件变化或配置切换后不会复用旧结果。
+        const cacheKey = `${info.absolute}\0${info.details.mtimeMs}\0${info.details.size}\0${candidate}\0${shouldDecode ? 1 : 0}\0${shouldRewrite ? 1 : 0}`;
+        // 磁盘读取、解密和脚本重写只在缓存未命中时执行。
+        const data = await this.cachedAsset(cacheKey, async () => {
+          let loaded: Buffer = Buffer.from(await readFile(info.absolute));
+          if (shouldDecode) loaded = Buffer.from(await decodeCachedResource(candidate, loaded, this.options.cacheCodec!, true));
+          if (shouldRewrite) loaded = rewriteLegacyNavigationScript(candidate, loaded);
+          return loaded;
+        });
         const responseHeaders: Record<string, string | number> = {
           "content-type": contentTypeFor(sourceRelative),
           "content-length": data.length,
@@ -950,7 +1095,7 @@ export class HttpProxy {
     if (!this.options.projectPath || !this.options.httpDirectories) return false;
     let root: string;
     try {
-      root = await realpath(this.options.projectPath);
+      root = await this.projectRoot();
     } catch {
       return false;
     }
@@ -986,7 +1131,9 @@ export class HttpProxy {
       writeHscommStaticNotFound(response, pathname);
       return true;
     }
-    const data = Buffer.from(await readFile(info.absolute));
+    // mtime 和大小决定文件版本，内容更新后会自动生成新的缓存条目。
+    const cacheKey = `${info.absolute}\0${info.details.mtimeMs}\0${info.details.size}\0hscomm`;
+    const data = await this.cachedAsset(cacheKey, async () => Buffer.from(await readFile(info.absolute)));
     response.sendDate = false;
     response.writeHead(200, {
       "content-type": "application/binary",
@@ -997,6 +1144,73 @@ export class HttpProxy {
     if (method === "HEAD") response.end();
     else response.end(data);
     return true;
+  }
+
+  /**
+   * 将上游响应转发给客户端。
+   * 小文本响应先缓冲，以便解压、统一 JSON key 大小写并捕获登录值；二进制或超过阈值的响应直接流式透传，避免大响应长期占用主进程内存。
+   * @throws UpstreamRelayError 解压失败或上游中断时抛出，由 forward 转换为对应 5xx 响应。
+   */
+  private relayUpstreamResponse(upstream: IncomingMessage, response: ServerResponse): Promise<void> {
+    const contentType = upstream.headers["content-type"];
+    const contentEncoding = typeof upstream.headers["content-encoding"] === "string" ? upstream.headers["content-encoding"] : undefined;
+    const contentLength = numericContentLength(upstream.headers);
+    const configuredThreshold = this.options.responseBufferThresholdBytes;
+    const threshold = Number.isFinite(configuredThreshold) && (configuredThreshold ?? 0) >= 0
+      ? Math.floor(configuredThreshold!)
+      : DEFAULT_RESPONSE_BUFFER_THRESHOLD_BYTES;
+    const streamImmediately = isBinaryContentType(contentType) || (contentLength !== undefined && contentLength > threshold);
+
+    return new Promise<void>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      let streaming = false;
+      /** 切换到流式模式时先发送响应头，再补发已缓冲的块，保证客户端看到完整字节流。 */
+      const startStreaming = () => {
+        if (streaming) return;
+        streaming = true;
+        response.writeHead(upstream.statusCode ?? 502, passThroughResponseHeaders(upstream.headers));
+        for (const chunk of chunks) response.write(chunk);
+        chunks.length = 0;
+      };
+      upstream.on("data", (chunk: Buffer) => {
+        if (streaming) {
+          response.write(chunk);
+          return;
+        }
+        chunks.push(chunk);
+        totalBytes += chunk.length;
+        // 未知长度的文本流在累计超过阈值后立即切换，避免继续无界缓冲。
+        if (streamImmediately || totalBytes > threshold) startStreaming();
+      });
+      upstream.once("end", () => {
+        if (streaming) {
+          response.end();
+          resolve();
+          return;
+        }
+        try {
+          // 只有完整落入缓冲阈值的小响应才执行解压、JSON 重写和登录值捕获。
+          const decoded = uppercaseJsonKeys(decodeResponseBody(Buffer.concat(chunks, totalBytes), contentEncoding), contentType);
+          this.captureLocalValues(decoded);
+          response.writeHead(upstream.statusCode ?? 502, cleanResponseHeaders(upstream.headers));
+          response.end(decoded);
+          resolve();
+        } catch {
+          reject(new UpstreamRelayError("upstream response decompression failed"));
+        }
+      });
+      upstream.once("error", (error) => {
+        // 已开始流式输出时无法再改写状态码，只能销毁下游响应以中止传输。
+        if (streaming && !response.destroyed) response.destroy(error);
+        reject(new UpstreamRelayError("upstream request failed"));
+      });
+      upstream.once("aborted", () => {
+        // 上游提前中断时同样中止下游，避免客户端无限等待未完成的响应。
+        if (streaming && !response.destroyed) response.destroy();
+        reject(new UpstreamRelayError("upstream request failed"));
+      });
+    });
   }
 
   private async forward(request: IncomingMessage, response: ServerResponse, body: Buffer): Promise<void> {
@@ -1028,23 +1242,13 @@ export class HttpProxy {
     const client = target.protocol === "https" ? https : http;
     await new Promise<void>((resolve) => {
       const outbound = this.trackOutbound(client.request({ hostname: target.hostname, port: target.port, path: `${targetPath}${target.search}`, method: request.method, headers: requestHeaders, rejectUnauthorized: false }, (upstream) => {
-        const chunks: Buffer[] = [];
-        upstream.on("data", (chunk: Buffer) => chunks.push(chunk));
-        upstream.once("end", () => {
-          try {
-            const decoded = uppercaseJsonKeys(
-              decodeResponseBody(Buffer.concat(chunks), typeof upstream.headers["content-encoding"] === "string" ? upstream.headers["content-encoding"] : undefined),
-              upstream.headers["content-type"],
-            );
-            this.captureLocalValues(decoded);
-            const headers = cleanResponseHeaders(upstream.headers);
-            response.writeHead(upstream.statusCode ?? 502, headers);
-            response.end(decoded);
-          } catch {
-            writeJson(response, { error: "upstream response decompression failed" }, 502);
+        // 中继结果与上游错误共享 settled，确保流式读取和连接错误不会重复写响应。
+        void this.relayUpstreamResponse(upstream, response).then(() => {
+          if (!settled) {
+            settled = true;
+            resolve();
           }
-          resolve();
-        });
+        }, (error: unknown) => finish(error instanceof UpstreamRelayError ? error.statusCode : 502, error instanceof Error ? error.message : "upstream request failed"));
         upstream.once("error", () => finish(502, "upstream request failed"));
         upstream.once("aborted", () => finish(502, "upstream request failed"));
       }));
@@ -1063,6 +1267,7 @@ export class HttpProxy {
     });
   }
 
+  /** 读取或下载资源缓存，按文件版本和解密开关缓存派生结果后返回给静态请求。 */
   private async serveCachedResource(request: IncomingMessage, response: ServerResponse, requestUrl: string): Promise<void> {
     const cache = this.options.cache;
     const cacheConfig = this.options.cacheConfig;
@@ -1077,16 +1282,27 @@ export class HttpProxy {
     }
     const prefix = target.pathname === "/" ? "/download" : target.pathname.replace(/\/$/, "");
     const result = await cache.getOrDownload(cacheKey, async () => this.downloadResource(target, `${prefix}/${cacheKey}`));
+    // 版本号来自源文件 mtime/size；解密配置变化时也必须生成新的派生缓存键。
+    const transformedKey = `${cacheKey}\0${cacheConfig.decryptEnabled ? 1 : 0}\0${result.version ?? ""}`;
     let data: Buffer;
     try {
-      if (cacheConfig.decryptEnabled) {
-        if (this.options.cacheCodec === undefined) throw new Error("resource cache codec is unavailable");
-        data = await decodeCachedResource(cacheKey, result.data, this.options.cacheCodec, true);
-      } else {
-        data = Buffer.from(result.data);
-      }
-      if (!cacheKey.toLowerCase().endsWith(".d") || cacheConfig.decryptEnabled) data = rewriteLegacyNavigationScript(cacheKey, data);
+      /** 在派生缓存未命中时执行解密和导航脚本重写。 */
+      const transform = async () => {
+        let transformed: Buffer;
+        if (cacheConfig.decryptEnabled) {
+          if (this.options.cacheCodec === undefined) throw new Error("resource cache codec is unavailable");
+          transformed = await decodeCachedResource(cacheKey, result.data, this.options.cacheCodec, true);
+        } else {
+          transformed = Buffer.from(result.data);
+        }
+        if (!cacheKey.toLowerCase().endsWith(".d") || cacheConfig.decryptEnabled) transformed = rewriteLegacyNavigationScript(cacheKey, transformed);
+        return transformed;
+      };
+      // 没有版本信息时无法可靠失效，宁可每次转换也不复用可能过期的派生结果。
+      data = result.version === undefined ? await transform() : await this.cachedAsset(transformedKey, transform);
     } catch (error) {
+      // 转换失败通常意味着源缓存损坏，同时清理派生项和源文件以便下次重新下载。
+      this.staticAssets.delete(transformedKey);
       await cache.remove(cacheKey).catch(() => undefined);
       throw error;
     }

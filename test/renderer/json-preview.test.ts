@@ -103,10 +103,11 @@ test("JSON preview places parse status beside the output title", async () => {
   assert.match(styles, /\.json-preview-input-summary h3,\s*\.json-preview-output-heading h3\s*\{\s*margin:\s*0;/);
 });
 
+/** 验证预填只消费一次并触发完成回调，同时确认组件引入延迟搜索所需的 useDeferredValue。 */
 test("JSON preview accepts and consumes one-time prefills", async () => {
   const source = await readFile("src/renderer/components/JsonPreviewPage.tsx", "utf8");
 
-  assert.match(source, /import \{ useEffect, useMemo, useRef, useState \} from "react";/);
+  assert.match(source, /import \{ useDeferredValue, useEffect, useMemo, useRef, useState \} from "react";/);
   assert.match(source, /prefillText\?: string/);
   assert.match(source, /onPrefillApplied\?: \(\) => void/);
   assert.match(source, /createJsonPrefillGuard/);
@@ -123,16 +124,54 @@ test("JSON preview stays mounted so its data survives navigation", async () => {
   assert.doesNotMatch(source, /\{route === "json" && <JsonPreviewPage/);
 });
 
+/** 验证非法预填文本仍保留在编辑器中、展示解析错误，并只恢复根节点展开状态。 */
 test("JSON preview keeps invalid prefill text while showing its parse error", async () => {
   const source = await readFile("src/renderer/components/JsonPreviewPage.tsx", "utf8");
 
   assert.match(source, /setInputText\(value\);[\s\S]*?const next = parseJsonPreviewText\(value\);[\s\S]*?setParseResult\(next\);/);
-  assert.match(source, /const searchPaths = next\.ok \? expandedPathsForSearch\(next\.value, search\) : new Set<string>\(\);/);
   assert.match(source, /const nextExpandedPaths = next\.ok \? defaultExpandedPaths\(next\.value\) : new Set\(\["\$"\]\);/);
-  assert.match(source, /searchPaths\.forEach\(\(path\) => nextExpandedPaths\.add\(path\)\);/);
   assert.match(source, /setExpandedPaths\(nextExpandedPaths\);/);
   assert.match(source, /JSON 解析失败/);
   assert.match(source, /parseResult\.error/);
+});
+
+/** 验证源码具备延迟搜索、500 行渲染上限、单次搜索遍历，以及仅在表格视图扁平化 JSON 的性能约束。 */
+test("JSON preview limits initial expansion, row rendering, and expensive search work", async () => {
+  const source = await readFile("src/renderer/components/JsonPreviewPage.tsx", "utf8");
+
+  assert.match(source, /useDeferredValue/);
+  assert.match(source, /JSON_PREVIEW_RENDER_LIMIT/);
+  assert.match(source, /searchJsonPaths/);
+  assert.match(source, /activeView === "table" \? flattenJsonValue/);
+  assert.doesNotMatch(source, /rows\.filter\(\(row\) => row\.type === "object"/);
+});
+
+/** 验证默认只展开第一层容器；搜索命中深层字段时会展开祖先链并返回完整匹配路径。 */
+test("JSON preview expands only first-level containers by default and searches in one traversal", async () => {
+  const module = await import("../../src/renderer/components/JsonPreviewPage") as unknown as {
+    defaultExpandedPaths?: unknown;
+    searchJsonPaths?: unknown;
+  };
+  assert.equal(typeof module.defaultExpandedPaths, "function");
+  assert.equal(typeof module.searchJsonPaths, "function");
+
+  const value = {
+    nested: { deeper: { needle: "found" } },
+    list: [{ value: 1 }],
+    scalar: true,
+  };
+  const defaultExpandedPaths = module.defaultExpandedPaths as (value: unknown) => Set<string>;
+  const searchJsonPaths = module.searchJsonPaths as (value: unknown, search: string) => {
+    expandedPaths: Set<string>;
+    matchingPaths: Set<string>;
+  };
+
+  assert.deepEqual([...defaultExpandedPaths(value)].sort(), ["$", "$.list", "$.nested"]);
+  const search = searchJsonPaths(value, "needle");
+  assert.ok(search.expandedPaths.has("$"));
+  assert.ok(search.expandedPaths.has("$.nested"));
+  assert.ok(search.expandedPaths.has("$.nested.deeper"));
+  assert.ok(search.matchingPaths.has("$.nested.deeper.needle"));
 });
 
 test("JSON preview prefill guard applies one value once and resets after undefined", async () => {
