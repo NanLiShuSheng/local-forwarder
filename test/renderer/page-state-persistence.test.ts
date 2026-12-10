@@ -9,7 +9,7 @@ test("workspace pages stay mounted after their first visit so runtime results su
   assert.match(source, /const \[hasOpened, setHasOpened\] = useState\(active\)/);
   assert.match(source, /className="lf-view" hidden=\{!active\}/);
 
-  for (const route of ["workbench", "activity", "debug", "json", "mock", "build", "jobs", "string", "appearance", "update", "advanced"]) {
+  for (const route of ["workbench", "activity", "debug", "json", "mock", "build", "jobs", "string", "local-service", "appearance", "update", "advanced"]) {
     assert.match(source, new RegExp(`<PagePane active=\\{route === "${route}"\\}>`), `missing persistent route: ${route}`);
   }
   assert.doesNotMatch(source, /EnvironmentPage|route === "environment"/);
@@ -26,6 +26,7 @@ test("the unified build workspace and request page stay mounted while other page
   assert.match(source, /<PagePane active=\{route === "build"\}>[\s\S]*?<BuildPage onCreateTask=\{createBuildTask\}/);
   assert.match(source, /<KeepAlivePane active=\{route === "json"\}><JsonPreviewPage/);
   assert.match(source, /<KeepAlivePane active=\{route === "string"\}><StringToolPage config=\{config\} \/><\/KeepAlivePane>/);
+  assert.match(source, /<KeepAlivePane active=\{route === "local-service"\}><LocalServicePage config=\{config\} active=\{route === "local-service"\} onSave=\{save\} onFillJson=\{fillJsonPreview\} \/><\/KeepAlivePane>/);
   assert.match(source, /<KeepAlivePane active=\{route === "compare"\}><ResponseComparePage/);
   assert.doesNotMatch(source, /<DecryptionPage/);
 });

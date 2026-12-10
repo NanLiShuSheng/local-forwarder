@@ -7,7 +7,7 @@ import { workspaceGroups, workspaceIconPaths, workspaceRailGroups } from "../../
 test("navigation exposes the redesign categories and their page order", () => {
   assert.deepEqual(workspaceRailGroups, ["run", "data", "build", "tools"]);
   assert.deepEqual(Object.keys(workspaceGroups), ["run", "data", "build", "tools", "settings"]);
-  assert.deepEqual(workspaceGroups.run.items.map((item) => item.label), ["工作台", "请求调试", "活动", "JSON 可视化", "Mock 数据"]);
+  assert.deepEqual(workspaceGroups.run.items.map((item) => item.label), ["工作台", "请求调试", "活动", "JSON 可视化", "Mock 数据", "本地服务器"]);
   assert.equal("debug" in workspaceGroups, false);
   assert.equal(workspaceGroups.data.label, "缓存");
   assert.equal(workspaceGroups.data.title, "缓存");
@@ -32,10 +32,11 @@ test("every workspace group and page has a defined icon", () => {
   }
 });
 
-test("run navigation places activity and JSON before mock and Command shortcuts follow the top-level tab order", async () => {
+test("run navigation places the local server after mock and Command shortcuts follow the top-level tab order", async () => {
   const source = await readFile("src/renderer/App.tsx", "utf8");
-  assert.deepEqual(workspaceGroups.run.items.map((item) => item.route), ["workbench", "debug", "activity", "json", "mock"]);
+  assert.deepEqual(workspaceGroups.run.items.map((item) => item.route), ["workbench", "debug", "activity", "json", "mock", "local-service"]);
   assert.deepEqual(workspaceGroups.run.items[3], { route: "json", label: "JSON 可视化", icon: "json" });
+  assert.deepEqual(workspaceGroups.run.items[5], { route: "local-service", label: "本地服务器", icon: "database" });
   assert.deepEqual(workspaceGroups.tools.items, [
     { route: "compare", label: "响应对比", icon: "compare" },
     { route: "string", label: "字符串处理", icon: "string" },

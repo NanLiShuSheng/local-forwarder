@@ -1,5 +1,5 @@
 import type { AppConfig, LegacyData, ProxyInstance, ProxyWorkspace } from "../../shared/contracts";
-import { createDefaultForwardingTargets, DEFAULT_REQUEST_HOST, DEFAULT_REQUEST_PARAMS_TEXT, DEFAULT_REQUEST_PORT } from "../../shared/config-defaults";
+import { createDefaultForwardingTargets, createDefaultLocalServiceConfig, DEFAULT_REQUEST_HOST, DEFAULT_REQUEST_PARAMS_TEXT, DEFAULT_REQUEST_PORT } from "../../shared/config-defaults";
 import { parseLocalCacheText } from "../../shared/local-cache";
 import { ensureDefaultLocalValues } from "../../shared/local-values";
 
@@ -38,6 +38,7 @@ export function createDefaultConfig(): InternalConfig {
       findText: "",
       replaceText: "",
     },
+    localService: createDefaultLocalServiceConfig(),
     legacy: {
       files: {},
       extra: {},

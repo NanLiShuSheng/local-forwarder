@@ -28,6 +28,16 @@ export function getEncryptionPreferencesPath(userDataPath: string): string {
   return path.join(userDataPath, "encryption-preferences.json");
 }
 
+/** 内置本地服务 INI 在开发环境位于 resources，打包后位于 app resources。 */
+export function getLocalServiceConfigDirectory(
+  compiledMainDir: string,
+  isPackaged: boolean,
+  resourcesPath: string,
+): string {
+  const resourceRoot = isPackaged ? resourcesPath : path.resolve(compiledMainDir, "../../resources");
+  return path.join(resourceRoot, "local-service");
+}
+
 export function getDecryptionPreferencesPath(userDataPath: string): string {
   return path.join(userDataPath, "decryption-preferences.json");
 }

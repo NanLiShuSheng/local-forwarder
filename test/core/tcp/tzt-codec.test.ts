@@ -114,6 +114,19 @@ test("codec decodes a legacy frame and preserves its serial number", async () =>
   assert.deepEqual(await codec.decode(frame), { Action: "100", foo: "bar", HandleSerialNo: "12" });
 });
 
+test("codec decodes DD07 frames used by the mobile client", async () => {
+  const frame = Buffer.from(await codec.encode({ Action: "49000", Reqno: "3", foo: "bar" }, 12));
+  frame[0] = 0xdd;
+  frame[1] = 0x07;
+
+  assert.deepEqual(await codec.decode(frame), {
+    Action: "49000",
+    Reqno: "3",
+    foo: "bar",
+    HandleSerialNo: "12",
+  });
+});
+
 test("codec rejects malformed and truncated frames instead of returning bad data", async () => {
   await assert.rejects(codec.decode(Buffer.from("b70706000000", "hex")), /truncated|length|invalid/i);
   await assert.rejects(codec.decode(Buffer.from("00000700000000", "hex")), /magic|invalid/i);

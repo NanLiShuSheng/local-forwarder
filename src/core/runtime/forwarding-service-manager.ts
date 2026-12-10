@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import path from "node:path";
-import type { AppConfig, CopyMockRulesResult, LogEntry, LogUpdate, ProxyInstance, ProxyInstanceSummary, ProxyWorkspace, RuntimeStatus } from "../../shared/contracts";
+import type { AppConfig, CopyMockRulesResult, LocalServiceStatus, LocalServiceTestRequest, LocalServiceTestResponse, LogEntry, LogUpdate, ProxyInstance, ProxyInstanceSummary, ProxyWorkspace, RuntimeStatus } from "../../shared/contracts";
 import { createDefaultConfig } from "../config/model";
 import { mergeMockRulesForEnvironment } from "../../shared/mock-rules";
 import { ForwardingService, type ForwardingServiceOptions } from "./forwarding-service";
@@ -26,6 +26,13 @@ export interface ManagedForwardingService {
   deleteFileValue(filename: string): void;
   clearFileValues(): void;
   setRuntimeValues?(values: Record<string, string>): void;
+  getLocalServiceStatus?(): LocalServiceStatus;
+  reloadLocalService?(): Promise<LocalServiceStatus>;
+  startLocalService?(): Promise<LocalServiceStatus>;
+  stopLocalService?(): Promise<LocalServiceStatus>;
+  testLocalService?(request: LocalServiceTestRequest): Promise<LocalServiceTestResponse>;
+  clearLocalServiceLogs?(): LocalServiceStatus;
+  disconnectLocalServiceConnection?(id: string): LocalServiceStatus;
 }
 
 interface WorkspacePersistence {
@@ -38,6 +45,8 @@ export interface ForwardingServiceManagerOptions {
   workspaceStore: WorkspacePersistence;
   serviceFactory?: (config: AppConfig, configStore: ForwardingServiceOptions["configStore"], options?: Pick<ForwardingServiceOptions, "onLoginValuesChanged">) => ManagedForwardingService;
   defaultCacheRoot?: string;
+  /** 内置 H5JY.ini / PSWCode.ini 所在目录。 */
+  localServiceConfigDirectory?: string;
   /** 登录缓存落盘防抖时间，单位为毫秒；测试可缩短，生产默认 250 ms。 */
   loginPersistDelayMs?: number;
 }
@@ -66,6 +75,7 @@ export class ForwardingServiceManager {
   private workspace: ProxyWorkspace;
   private readonly workspaceStore: WorkspacePersistence;
   private readonly defaultCacheRoot: string | undefined;
+  private readonly localServiceConfigDirectory: string | undefined;
   /** 合并短时间内的自动登录捕获，避免每个字段触发一次工作区写入。 */
   private readonly loginPersistDelayMs: number;
   private readonly serviceFactory: NonNullable<ForwardingServiceManagerOptions["serviceFactory"]>;
@@ -80,9 +90,15 @@ export class ForwardingServiceManager {
     this.workspace = this.normalizeWorkspace(options.workspace);
     this.workspaceStore = options.workspaceStore;
     this.defaultCacheRoot = options.defaultCacheRoot;
+    this.localServiceConfigDirectory = options.localServiceConfigDirectory;
     this.loginPersistDelayMs = Math.max(1, options.loginPersistDelayMs ?? 250);
     this.codec = createTztCodecPool();
-    this.serviceFactory = options.serviceFactory ?? ((config, configStore) => new ForwardingService({ config, configStore, codec: this.codec }));
+    this.serviceFactory = options.serviceFactory ?? ((config, configStore) => new ForwardingService({
+      config,
+      configStore,
+      codec: this.codec,
+      localServiceConfigDirectory: this.localServiceConfigDirectory,
+    }));
     for (const instance of this.workspace.instances) {
       this.createService(instance);
     }
@@ -250,6 +266,51 @@ export class ForwardingServiceManager {
     this.requireService(id).clearLogs();
   }
 
+  public getLocalServiceStatus(id = this.workspace.selectedInstanceId): LocalServiceStatus {
+    return this.requireService(id).getLocalServiceStatus?.() ?? {
+      enabled: false,
+      routeAddress: "",
+      h5jy: { configured: false, modulusCount: 0, privateKeyCount: 0, error: "本地服务器不可用" },
+      pswCode: { configured: false, error: "本地服务器不可用" },
+    };
+  }
+
+  public async reloadLocalService(id = this.workspace.selectedInstanceId): Promise<LocalServiceStatus> {
+    const service = this.requireService(id);
+    if (service.reloadLocalService === undefined) throw new Error("本地服务器不可用");
+    return service.reloadLocalService();
+  }
+
+  public async startLocalService(id = this.workspace.selectedInstanceId): Promise<LocalServiceStatus> {
+    const service = this.requireService(id);
+    if (service.startLocalService === undefined) throw new Error("本地服务器不可用");
+    return service.startLocalService();
+  }
+
+  public async stopLocalService(id = this.workspace.selectedInstanceId): Promise<LocalServiceStatus> {
+    const service = this.requireService(id);
+    if (service.stopLocalService === undefined) throw new Error("本地服务器不可用");
+    return service.stopLocalService();
+  }
+
+  public clearLocalServiceLogs(id = this.workspace.selectedInstanceId): LocalServiceStatus {
+    const service = this.requireService(id);
+    if (service.clearLocalServiceLogs === undefined) throw new Error("本地服务器不可用");
+    return service.clearLocalServiceLogs();
+  }
+
+  public disconnectLocalServiceConnection(id: string, instanceId = this.workspace.selectedInstanceId): LocalServiceStatus {
+    const service = this.requireService(instanceId);
+    if (service.disconnectLocalServiceConnection === undefined) throw new Error("本地服务器不可用");
+    return service.disconnectLocalServiceConnection(id);
+  }
+
+  public async testLocalService(request: LocalServiceTestRequest, id = this.workspace.selectedInstanceId): Promise<LocalServiceTestResponse> {
+    const service = this.requireService(id);
+    if (service.testLocalService === undefined) return { ok: false, error: "本地服务器不可用" };
+    return service.testLocalService(request);
+  }
+
   public recordLog(entry: LogEntry, id = this.workspace.selectedInstanceId): void {
     this.requireService(id).recordLog(entry);
   }
@@ -344,6 +405,7 @@ export class ForwardingServiceManager {
   public async stopAll(): Promise<void> {
     for (const service of this.services.values()) {
       if (service.status().state !== "stopped") await service.stop().catch(() => undefined);
+      await service.stopLocalService?.().catch(() => undefined);
     }
   }
 

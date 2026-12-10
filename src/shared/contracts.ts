@@ -104,6 +104,113 @@ export interface StringToolConfig {
   replaceText: string;
 }
 
+/** 本地服务配置；H5JY/PSWCode 配置内置，私钥从加密目录读取。 */
+export interface LocalServiceConfig {
+  enabled: boolean;
+  encryptionDirectory: string;
+  routeAddress: string;
+}
+
+export type LocalServerState = "stopped" | "starting" | "running" | "stopping" | "error";
+
+export type LocalServerConnectionState = "connecting" | "active" | "closed" | "error";
+
+/** 局域网地址来源；WiFi 地址用于手机直连，本地地址用于电脑本机或其他网卡访问。 */
+export type LocalServerLanScope = "local" | "wifi";
+
+/** 本地服务器可访问的局域网 IPv4 地址及其网卡信息。 */
+export interface LocalServerLanAddress {
+  address: string;
+  interfaceName: string;
+  scope: LocalServerLanScope;
+}
+
+/** 当前接入本地服务器的客户端连接；用于页面实时展示在线设备。 */
+export interface LocalServerConnection {
+  id: string;
+  remoteAddress: string;
+  remotePort: number;
+  protocol: "pending" | "http" | "tcp";
+  connectedAt: string;
+  durationMs: number;
+  bytesIn: number;
+  bytesOut: number;
+  state: LocalServerConnectionState;
+  route?: string;
+}
+
+export type LocalServerLogKind = "connection" | "request" | "response" | "system";
+
+/** 本地服务器自己的结构化日志，避免与代理实例日志相互污染。 */
+export interface LocalServerLogEntry {
+  id: string;
+  timestamp: string;
+  level: "debug" | "info" | "warn" | "error";
+  kind: LocalServerLogKind;
+  message: string;
+  protocol?: "http" | "tcp";
+  connectionId?: string;
+  remoteAddress?: string;
+  route?: string;
+  action?: string;
+  requestPath?: string;
+  statusCode?: number;
+  durationMs?: number;
+  bytesIn?: number;
+  bytesOut?: number;
+  json?: string;
+}
+
+/** 本地 HTTP 服务器的监听状态；与代理实例的 8080 端口相互独立。 */
+export interface LocalServerStatus {
+  state: LocalServerState;
+  bindHost: string;
+  port: number;
+  projectPath?: string;
+  lanAddresses: string[];
+  lanInterfaces: LocalServerLanAddress[];
+  connections: LocalServerConnection[];
+  logs: LocalServerLogEntry[];
+  error?: string;
+  warning?: string;
+}
+
+export interface LocalServiceStatus {
+  enabled: boolean;
+  routeAddress: string;
+  routeError?: string;
+  h5jy: {
+    configured: boolean;
+    modulusCount: number;
+    privateKeyCount: number;
+    error?: string;
+  };
+  pswCode: {
+    configured: boolean;
+    codeType?: number;
+    codeLength?: number;
+    tokenTimeSeconds?: number;
+    debug?: boolean;
+    includeBase64Head?: boolean;
+    addLine?: number;
+    error?: string;
+  };
+  server?: LocalServerStatus;
+}
+
+export interface LocalServiceTestRequest {
+  action: string;
+  params: Record<string, string>;
+}
+
+export interface LocalServiceTestResponse extends OperationResult {
+  action?: string;
+  modified?: boolean;
+  body?: string;
+  decryptedFields?: string[];
+  durationMs?: number;
+}
+
 export interface ForwardingAddressHistory {
   hq: string[];
   jy: string[];
@@ -142,6 +249,7 @@ export interface AppConfig {
   };
   request?: ManualRequestConfig;
   stringTool?: StringToolConfig;
+  localService?: LocalServiceConfig;
   mockRules?: MockRule[];
   legacy?: LegacyData;
 }
@@ -397,6 +505,14 @@ export interface ForwarderApi {
   sendRequest(request: ManualRequestConfig): Promise<ManualRequestResponse>;
   compareRequests(request: ResponseCompareRequest): Promise<ResponseCompareResult>;
   testMock(request: MockTestRequest): Promise<MockTestResponse>;
+  getLocalServiceStatus(): Promise<LocalServiceStatus>;
+  reloadLocalService(): Promise<LocalServiceStatus>;
+  startLocalService(): Promise<LocalServiceStatus>;
+  stopLocalService(): Promise<LocalServiceStatus>;
+  testLocalService(request: LocalServiceTestRequest): Promise<LocalServiceTestResponse>;
+  selectLocalServiceDirectory(): Promise<OperationResult & { path?: string; canceled?: boolean }>;
+  disconnectLocalServiceConnection(id: string): Promise<LocalServiceStatus>;
+  clearLocalServiceLogs(): Promise<LocalServiceStatus>;
   copyMockRules(sourceInstanceId: string, targetInstanceIds: string[]): Promise<CopyMockRulesResult>;
   start(id?: string): Promise<RuntimeStatus>;
   stop(id?: string): Promise<RuntimeStatus>;
@@ -446,6 +562,14 @@ export const IPC_CHANNELS = {
   sendRequest: "request:send",
   compareRequests: "request:compare",
   testMock: "mock:test",
+  localServiceStatus: "local-service:status",
+  localServiceReload: "local-service:reload",
+  localServiceStart: "local-service:start",
+  localServiceStop: "local-service:stop",
+  localServiceTest: "local-service:test",
+  localServiceSelectDirectory: "local-service:select-directory",
+  localServiceDisconnect: "local-service:disconnect",
+  localServiceClearLogs: "local-service:clear-logs",
   copyMockRules: "mock:copy",
   listProxyInstances: "proxy-instances:list",
   selectProxyInstance: "proxy-instances:select",

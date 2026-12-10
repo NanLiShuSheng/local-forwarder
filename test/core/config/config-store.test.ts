@@ -69,6 +69,45 @@ test("persists request IP, port, and pasted parameters for the next application 
   }
 });
 
+test("persists local service settings for the next application launch", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "local-forwarder-local-service-"));
+  const store = new ConfigStore(path.join(directory, "internal.json"));
+  const config = {
+    ...createDefaultConfig(),
+    localService: {
+      enabled: true,
+      encryptionDirectory: "/tmp/hscomm32",
+      routeAddress: "tcp://123.103.83.98:7777",
+    },
+  };
+
+  try {
+    await store.save(config);
+    const restored = await store.load();
+    assert.deepEqual(restored.localService, config.localService);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("migrates legacy local service INI paths to the encryption directory", () => {
+  const legacy = {
+    ...createDefaultConfig(),
+    localService: {
+      enabled: true,
+      h5jyIniPath: "/tmp/hscomm32/module/H5JY.ini",
+      pswCodeIniPath: "/tmp/hscomm32/module/PSWCode.ini",
+    },
+  };
+
+  const migrated = parseInternalJson(JSON.stringify(legacy));
+  assert.deepEqual(migrated.localService, {
+    enabled: true,
+    encryptionDirectory: "/tmp/hscomm32",
+    routeAddress: "123.103.83.98:7777",
+  });
+});
+
 test("ConfigStore saves atomically and loads the saved config", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "local-forwarder-config-"));
   const filePath = path.join(directory, "internal.json");

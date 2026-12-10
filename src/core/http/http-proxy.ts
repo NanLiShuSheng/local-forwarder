@@ -8,6 +8,7 @@ import { hasSuccessfulLoginErrorNo } from "../../shared/local-cache";
 import { isReqxmlMockPath } from "../../shared/mock-rules";
 import { decodeCachedResource, rewriteLegacyNavigationScript, type CacheResult } from "../cache/file-cache";
 import { matchMockRule, writeMockResponse } from "../mock/mock-rule";
+import type { LocalService } from "../local-service/local-service";
 import type { TztCodec } from "../tcp/tzt-codec";
 import { matchRule, parseTarget, substituteVariables } from "../routing/rule-matcher";
 
@@ -56,6 +57,7 @@ export interface HttpProxyOptions {
   accounts?: Record<string, Record<string, string>>;
   tcpTargets?: AppConfig["tcpTargets"];
   tcpBridge?: TcpBridgeLike;
+  localService?: Pick<LocalService, "intercept">;
   cache?: ResourceCacheLike;
   cacheConfig?: Pick<AppConfig["cache"], "downloadTarget" | "autoDownload" | "decryptEnabled">;
   cacheCodec?: Pick<TztCodec, "rc4">;
@@ -840,6 +842,46 @@ export class HttpProxy {
       params.REQLINKTYPE = "1";
       const substituted = substituteVariables(new URLSearchParams(params).toString(), this.localValues);
       params = Object.fromEntries(new URLSearchParams(substituted).entries());
+    }
+    if (this.options.localService !== undefined) {
+      const intercepted = this.options.localService.intercept(params, { login });
+      if ("response" in intercepted) {
+        writeJson(response, intercepted.response);
+        return;
+      }
+      params = intercepted.params;
+      if (intercepted.route !== undefined) {
+        const routeTarget = intercepted.route;
+        if (routeTarget.transport === "http") {
+          await this.forwardReqxmlOverHttp(
+            {
+              id: "local-service",
+              name: "local-service",
+              host: routeTarget.host,
+              port: routeTarget.port,
+              transport: "http",
+              enabled: true,
+            },
+            route,
+            params,
+            response,
+            method,
+            headers,
+            login,
+          );
+          return;
+        }
+        if (this.options.tcpBridge === undefined) return writeJson(response, { error: "TCP bridge is unavailable" }, 502);
+        try {
+          const result = await this.options.tcpBridge.request({ host: routeTarget.host, port: routeTarget.port }, params);
+          const normalized = uppercaseRecordKeys(result);
+          this.captureLocalValues(normalized);
+          writeJson(response, normalized);
+        } catch (error) {
+          writeJson(response, { error: error instanceof Error ? error.message : "TCP request failed" }, /timeout/i.test(String(error)) ? 504 : 502);
+        }
+        return;
+      }
     }
     const targets = (this.options.tcpTargets ?? []).filter((target) => target.enabled);
     const rawLinkType = uppercaseParams(params).REQLINKTYPE?.trim();

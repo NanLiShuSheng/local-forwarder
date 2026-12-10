@@ -43,6 +43,7 @@ interface PendingInvocation {
 }
 
 const MAGIC = 0x07b7;
+const MOBILE_MAGIC = 0x07dd;
 const HEADER_SIZE = 6;
 const MAX_FRAME_SIZE = 64 * 1024 * 1024;
 const MAX_HELPER_RESPONSE_SIZE = 128 * 1024 * 1024;
@@ -280,7 +281,8 @@ function decodeBase64BatchResponse(response: LegacyResponse, expectedLength: num
 function assertFrameShape(frame: Uint8Array): Buffer {
   const bytes = Buffer.from(frame);
   if (bytes.length < HEADER_SIZE) throw new Error("Invalid TZT frame: truncated header");
-  if (bytes.readUInt16LE(0) !== MAGIC) throw new Error("Invalid TZT frame: bad magic");
+  const magic = bytes.readUInt16LE(0);
+  if (magic !== MAGIC && magic !== MOBILE_MAGIC) throw new Error("Invalid TZT frame: bad magic");
   const payloadLength = bytes.readUInt32LE(2);
   if (payloadLength < 11 || payloadLength > MAX_FRAME_SIZE) throw new Error(`Invalid TZT frame length: ${payloadLength + HEADER_SIZE}`);
   if (bytes.length !== payloadLength + HEADER_SIZE) throw new Error("Invalid TZT frame: truncated or extra bytes");

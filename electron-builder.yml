@@ -11,6 +11,10 @@ extraResources:
     to: protocol
     filter:
       - "**/*"
+  - from: resources/local-service
+    to: local-service
+    filter:
+      - "**/*"
 publish:
   provider: generic
   url: https://www.finbr.asia/local-forwarder/

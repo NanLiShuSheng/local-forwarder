@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { createDefaultForwardingTargets, DEFAULT_REQUEST_HOST, DEFAULT_REQUEST_PARAMS_TEXT, DEFAULT_REQUEST_PORT } from "../shared/config-defaults";
+import { createDefaultForwardingTargets, createDefaultLocalServiceConfig, DEFAULT_REQUEST_HOST, DEFAULT_REQUEST_PARAMS_TEXT, DEFAULT_REQUEST_PORT } from "../shared/config-defaults";
 import type { AppConfig, LogEntry, LogUpdate, ManualRequestConfig, ManualRequestResponse, MockRule, ProxyInstanceSummary, RuntimeStatus, UpdateState } from "../shared/contracts";
 import { responseTextToJsonPreview } from "../shared/json-preview";
 import { AppearancePage } from "./components/AppearancePage";
@@ -7,6 +7,7 @@ import { BuildPage } from "./components/BuildPage";
 import { getBuildTaskHistoryStorage, readBuildTaskHistory, upsertBuildTask, writeBuildTaskHistory } from "./build-task-history";
 import { DataBrowserPage } from "./components/DataBrowserPage";
 import { JsonPreviewPage } from "./components/JsonPreviewPage";
+import { LocalServicePage } from "./components/LocalServicePage";
 import { MockPage } from "./components/MockPage";
 import { QuickMockDialog } from "./components/QuickMockDialog";
 import { RequestHistoryMenu } from "./components/RequestHistoryMenu";
@@ -30,7 +31,7 @@ import { formatShortcut, isShortcutModifierPressed } from "./shortcut-labels";
 
 const initialStatus: RuntimeStatus = { state: "stopped", requestCount: 0, tcpConnections: 0 };
 const initialUpdateState: UpdateState = { state: "idle", currentVersion: "" };
-const initialConfig: AppConfig = { server: { bindHost: "127.0.0.1", port: 8080, timeoutMs: 30000, loggingEnabled: true }, httpRules: [], mockRules: [], tcpTargets: createDefaultForwardingTargets(), localValues: {}, mapValues: {}, accounts: {}, cache: { rootDir: "", downloadTarget: "", decryptEnabled: false, autoDownload: false }, request: { host: DEFAULT_REQUEST_HOST, port: DEFAULT_REQUEST_PORT, paramsText: DEFAULT_REQUEST_PARAMS_TEXT }, stringTool: { inputText: "", outputText: "", operation: "replace", findText: "", replaceText: "" } };
+const initialConfig: AppConfig = { server: { bindHost: "127.0.0.1", port: 8080, timeoutMs: 30000, loggingEnabled: true }, httpRules: [], mockRules: [], tcpTargets: createDefaultForwardingTargets(), localValues: {}, mapValues: {}, accounts: {}, cache: { rootDir: "", downloadTarget: "", decryptEnabled: false, autoDownload: false }, request: { host: DEFAULT_REQUEST_HOST, port: DEFAULT_REQUEST_PORT, paramsText: DEFAULT_REQUEST_PARAMS_TEXT }, stringTool: { inputText: "", outputText: "", operation: "replace", findText: "", replaceText: "" }, localService: createDefaultLocalServiceConfig() };
 const workspaceShortcutGroups: Record<string, WorkspaceGroupKey> = { "1": "run", "2": "data", "3": "build", "4": "tools", "5": "settings" };
 const workspaceGroupShortcuts = Object.fromEntries(Object.entries(workspaceShortcutGroups).map(([key, group]) => [group, formatShortcut(key)])) as Partial<Record<WorkspaceGroupKey, string>>;
 /** 渲染端只保留最近 1000 条日志，避免长时间运行后无界增长拖慢过滤和表格渲染。 */
@@ -792,6 +793,10 @@ function AppContent() {
               <ToolsTabBar activeRoute={route} onNavigate={navigate} />
               <KeepAlivePane active={route === "string"}><StringToolPage config={config} /></KeepAlivePane>
             </section>
+          </PagePane>
+
+          <PagePane active={route === "local-service"}>
+            <KeepAlivePane active={route === "local-service"}><LocalServicePage config={config} active={route === "local-service"} onSave={save} onFillJson={fillJsonPreview} /></KeepAlivePane>
           </PagePane>
 
           <PagePane active={route === "appearance"}>

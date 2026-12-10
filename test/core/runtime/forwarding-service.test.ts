@@ -7,7 +7,7 @@ import net from "node:net";
 import { createDefaultConfig } from "../../../src/core/config/model";
 import { ForwardingService } from "../../../src/core/runtime/forwarding-service";
 import type { TztCodec } from "../../../src/core/tcp/tzt-codec";
-import type { AppConfig, LogEntry, MockRule } from "../../../src/shared/contracts";
+import type { AppConfig, LocalServerState, LogEntry, MockRule } from "../../../src/shared/contracts";
 
 async function freePort(): Promise<number> {
   const server = net.createServer();
@@ -294,6 +294,49 @@ test("clears file values without removing non-string legacy file entries", () =>
 
   assert.deepEqual(service.getFileValues(), {});
   assert.deepEqual(service.getConfig().legacy?.files, { "config.js": { source: true } });
+});
+
+test("keeps the local server running when only unrelated configuration changes", async () => {
+  const config = createDefaultConfig();
+  config.server.port = await freePort();
+  config.localService = { enabled: true, encryptionDirectory: "", routeAddress: "123.103.83.98:7777" };
+  let state: LocalServerState = "running";
+  let stopCalls = 0;
+  let startCalls = 0;
+  const localServerStatus = () => ({ state, bindHost: "0.0.0.0", port: 7778, lanAddresses: [], lanInterfaces: [] });
+  const service = new ForwardingService({
+    config,
+    localServerFactory: () => ({
+      status: localServerStatus,
+      stop: async () => { stopCalls += 1; state = "stopped"; return localServerStatus(); },
+      start: async () => { startCalls += 1; state = "running"; return localServerStatus(); },
+      clearLogs: localServerStatus,
+      disconnectConnection: localServerStatus,
+    }),
+    httpFactory: () => ({
+      start: async () => ({ host: "127.0.0.1", port: config.server.port }),
+      stop: async () => undefined,
+      getStats: () => ({ requestCount: 0, successCount: 0, totalDurationMs: 0, tcpConnections: 0 }),
+      getValues: () => ({ localValues: {}, mapValues: {}, fileValues: {} }),
+    }) as never,
+  });
+
+  try {
+    await service.start();
+    const requestOnly = service.getConfig();
+    requestOnly.request = { host: "127.0.0.1", port: 6064, paramsText: "Action=100", transport: "http" };
+    await service.saveConfig(requestOnly);
+    assert.equal(stopCalls, 0);
+    assert.equal(startCalls, 0);
+
+    const localServiceChanged = service.getConfig();
+    localServiceChanged.localService = { ...localServiceChanged.localService!, routeAddress: "127.0.0.1:7777" };
+    await service.saveConfig(localServiceChanged);
+    assert.equal(stopCalls, 1);
+    assert.equal(startCalls, 1);
+  } finally {
+    await service.stop();
+  }
 });
 
 test("clears captured logs and accepts new entries afterward", async () => {

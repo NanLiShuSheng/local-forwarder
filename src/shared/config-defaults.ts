@@ -1,7 +1,8 @@
-import type { AppConfig } from "./contracts";
+import type { AppConfig, LocalServiceConfig } from "./contracts";
 
 export const DEFAULT_REQUEST_HOST = "123.103.83.82";
 export const DEFAULT_REQUEST_PORT = 6064;
+export const DEFAULT_LOCAL_SERVICE_ROUTE_ADDRESS = "123.103.83.98:7777";
 
 export const DEFAULT_REQUEST_PARAMS_TEXT = [
   "Action=100",
@@ -25,4 +26,9 @@ export function createDefaultForwardingTargets(): AppConfig["tcpTargets"] {
     { id: "tcp-2", name: "jy", host: "123.103.83.82", port: 6064, enabled: true },
     { id: "tcp-3", name: "zx", host: "123.103.83.82", port: 6064, enabled: true },
   ];
+}
+
+/** 本地服务默认关闭；H5JY/PSWCode 配置内置，只保留加密目录和路由地址。 */
+export function createDefaultLocalServiceConfig(): LocalServiceConfig {
+  return { enabled: false, encryptionDirectory: "", routeAddress: DEFAULT_LOCAL_SERVICE_ROUTE_ADDRESS };
 }

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import packageJson from "../../package.json";
 import viteConfig from "../../vite.config";
-import { getPreloadPath, getRendererIndexPath } from "../../electron/paths";
+import { getLocalServiceConfigDirectory, getPreloadPath, getRendererIndexPath } from "../../electron/paths";
 
 const projectRoot = path.resolve(import.meta.dirname, "../..");
 
@@ -18,6 +18,18 @@ test("compiled Electron main resolves the renderer outside dist-electron", () =>
   assert.equal(
     getPreloadPath(compiledMainDir),
     path.join(projectRoot, "dist-electron", "electron", "preload.js"),
+  );
+});
+
+test("local service INI resources resolve in development and packaged builds", () => {
+  const compiledMainDir = path.join(projectRoot, "dist-electron", "electron");
+  assert.equal(
+    getLocalServiceConfigDirectory(compiledMainDir, false, "/ignored/resources"),
+    path.join(projectRoot, "resources", "local-service"),
+  );
+  assert.equal(
+    getLocalServiceConfigDirectory(compiledMainDir, true, "/packed/Contents/Resources"),
+    path.join("/packed/Contents/Resources", "local-service"),
   );
 });
 

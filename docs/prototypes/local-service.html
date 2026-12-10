@@ -1,0 +1,636 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>本地服务 · 交互原型</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --sidebar: #010409;
+      --panel: #151b23;
+      --panel-2: #1a2029;
+      --panel-3: #212830;
+      --border: #2f3742;
+      --border-strong: #3d444d;
+      --text: #f0f6fc;
+      --text-2: #b7bdc8;
+      --muted: #949ca6;
+      --accent: #54c091;
+      --accent-strong: #7adab3;
+      --accent-soft: rgb(84 192 145 / 12%);
+      --accent-faint: rgb(84 192 145 / 6%);
+      --info: #58a6ff;
+      --danger: #f85149;
+      --warning: #d29922;
+      --mono: "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; }
+    body {
+      color: var(--text);
+      background:
+        radial-gradient(circle at 72% -16%, rgb(84 192 145 / 9%) 0, transparent 38%),
+        var(--bg);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input { font: inherit; }
+    button { cursor: pointer; }
+    code, pre { font-family: var(--mono); }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      height: 54px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 18px;
+      border-bottom: 1px solid var(--border);
+      background: rgb(13 17 23 / 92%);
+      backdrop-filter: blur(14px);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 700; letter-spacing: -.01em; }
+    .brand-mark {
+      width: 26px; height: 26px; border-radius: 7px;
+      display: grid; place-items: center;
+      color: #06120c; background: linear-gradient(135deg, var(--accent-strong), var(--accent));
+      box-shadow: 0 6px 16px rgb(84 192 145 / 18%);
+      font-size: 13px; font-weight: 900;
+    }
+    .brand span { color: var(--muted); font-size: 11px; font-weight: 500; margin-left: 2px; }
+    .topbar-right { display: flex; align-items: center; gap: 12px; }
+    .instance-pill {
+      display: flex; align-items: center; gap: 7px;
+      height: 28px; padding: 0 10px;
+      border: 1px solid var(--border); border-radius: 7px;
+      color: var(--text-2); background: var(--panel); font-size: 11px;
+    }
+    .instance-pill i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+    .avatar {
+      width: 28px; height: 28px; border-radius: 50%;
+      display: grid; place-items: center;
+      border: 1px solid var(--border-strong); color: var(--text-2);
+      background: var(--panel-2); font-size: 11px; font-weight: 700;
+    }
+
+    .shell { display: grid; grid-template-columns: 220px minmax(0, 1fr); min-height: calc(100vh - 54px); }
+    .sidebar {
+      position: sticky; top: 54px; height: calc(100vh - 54px);
+      padding: 16px 10px;
+      border-right: 1px solid var(--border);
+      background: var(--sidebar);
+    }
+    .nav-group { margin-bottom: 18px; }
+    .nav-label { padding: 0 10px 7px; color: #656c76; font-size: 10px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+    .nav-item {
+      display: flex; align-items: center; gap: 9px;
+      height: 32px; padding: 0 10px; margin: 2px 0;
+      border-radius: 7px; color: var(--text-2); font-size: 12px;
+    }
+    .nav-item svg { width: 14px; height: 14px; color: var(--muted); }
+    .nav-item:hover { background: rgb(255 255 255 / 3%); color: var(--text); }
+    .nav-item.active { color: var(--text); background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+    .nav-item.active svg { color: var(--accent); }
+    .sidebar-foot { position: absolute; left: 10px; right: 10px; bottom: 16px; padding-top: 12px; border-top: 1px solid var(--border); color: var(--muted); font-size: 10.5px; line-height: 1.6; }
+
+    .main { width: 100%; max-width: 1280px; margin: 0 auto; padding: 26px 30px 42px; }
+    .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 26px; margin-bottom: 18px; }
+    .eyebrow { color: var(--accent); font-size: 10.5px; font-weight: 800; letter-spacing: .13em; text-transform: uppercase; }
+    h1 { margin: 7px 0 8px; font-size: 28px; line-height: 1.1; letter-spacing: -.03em; }
+    .page-head p { max-width: 720px; margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.65; }
+    .service-control { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; padding-top: 4px; }
+    .status-line { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; }
+    .status-line .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+    .status-line.stopped { color: var(--muted); }
+    .status-line.stopped .dot { background: var(--muted); box-shadow: none; }
+    .switch { position: relative; display: inline-block; width: 46px; height: 25px; }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider { position: absolute; inset: 0; border: 1px solid var(--border-strong); border-radius: 999px; background: #30363d; transition: .18s ease; }
+    .slider::before { content: ""; position: absolute; width: 19px; height: 19px; left: 2px; top: 2px; border-radius: 50%; background: var(--text); transition: .18s ease; }
+    .switch input:checked + .slider { border-color: var(--accent); background: var(--accent); }
+    .switch input:checked + .slider::before { transform: translateX(21px); background: #06120c; }
+    .listen { color: var(--muted); font: 10.5px var(--mono); }
+
+    .card { margin-bottom: 14px; border: 1px solid var(--border); border-radius: 12px; background: linear-gradient(180deg, rgb(255 255 255 / 2%), transparent 42%), var(--panel); overflow: hidden; }
+    .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 16px 18px 0; }
+    .card-head h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; font-weight: 700; letter-spacing: -.01em; }
+    .card-head p { margin: 5px 0 0; color: var(--muted); font-size: 11.5px; line-height: 1.55; }
+    .save-state { display: flex; align-items: center; gap: 6px; padding-top: 2px; color: var(--accent); font-size: 10.5px; font-weight: 600; white-space: nowrap; }
+    .save-state.saving { color: var(--warning); }
+    .save-state svg { width: 13px; height: 13px; }
+    .spinner { width: 11px; height: 11px; border: 1.5px solid rgb(210 153 34 / 28%); border-top-color: var(--warning); border-radius: 50%; animation: spin .7s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+
+    .field-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(260px, .85fr); gap: 14px; padding: 15px 18px 0; }
+    .field label { display: block; margin-bottom: 6px; color: var(--text-2); font-size: 11.5px; font-weight: 650; }
+    .input-row { display: flex; gap: 8px; }
+    .input-row input {
+      flex: 1; min-width: 0; height: 36px; padding: 0 11px;
+      border: 1px solid var(--border-strong); border-radius: 8px;
+      outline: none; color: var(--text); background: var(--bg);
+      font: 11.5px var(--mono);
+    }
+    .input-row input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+    .secondary {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      height: 36px; padding: 0 13px;
+      border: 1px solid var(--border-strong); border-radius: 8px;
+      color: var(--text-2); background: var(--panel-2); font-size: 11.5px; font-weight: 650;
+      white-space: nowrap;
+    }
+    .secondary:hover { border-color: var(--accent); color: var(--text); background: var(--accent-faint); }
+    .secondary svg { width: 13px; height: 13px; }
+    .protocol-badge { display: inline-flex; align-items: center; height: 36px; padding: 0 10px; border: 1px solid rgb(84 192 145 / 28%); border-radius: 8px; color: var(--accent); background: var(--accent-soft); font: 10.5px var(--mono); font-weight: 700; }
+    .field small { display: block; margin-top: 6px; color: var(--muted); font-size: 10.5px; line-height: 1.5; }
+    .config-note { display: flex; align-items: center; gap: 8px; margin: 14px 18px 16px; padding: 9px 11px; border: 1px solid rgb(84 192 145 / 16%); border-radius: 8px; color: var(--text-2); background: var(--accent-faint); font-size: 10.8px; line-height: 1.5; }
+    .config-note .pulse { width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%; background: var(--accent); animation: pulse 2.1s ease-in-out infinite; }
+    .lan-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 18px; border-top: 1px solid var(--border); background: rgb(1 4 9 / 32%); }
+    .lan-bar .lan-label { color: var(--muted); font-size: 10.5px; margin-right: 8px; }
+    .lan-bar code { color: var(--accent-strong); font-size: 11px; }
+    .ghost { border: none; border-radius: 6px; padding: 4px 7px; color: var(--accent); background: transparent; font-size: 10.5px; font-weight: 650; }
+    .ghost:hover { background: var(--accent-soft); }
+
+    .count-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 19px; height: 19px; padding: 0 6px; border-radius: 999px; color: var(--accent); background: var(--accent-soft); font-size: 10px; font-weight: 800; }
+    .auto-refresh { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 10.5px; white-space: nowrap; }
+    .auto-refresh i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: pulse 2s ease-in-out infinite; }
+    .table-wrap { padding: 7px 18px 15px; overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; }
+    th { padding: 9px 10px; border-bottom: 1px solid var(--border); color: var(--muted); font-size: 9.5px; font-weight: 700; letter-spacing: .06em; text-align: left; text-transform: uppercase; white-space: nowrap; }
+    td { padding: 10px; border-bottom: 1px solid rgb(47 55 66 / 60%); color: var(--text-2); font-size: 11.5px; white-space: nowrap; }
+    tr:last-child td { border-bottom: none; }
+    .device { display: flex; align-items: center; gap: 9px; }
+    .device-icon { width: 29px; height: 29px; border-radius: 8px; display: grid; place-items: center; color: var(--accent); background: var(--accent-soft); }
+    .device-icon svg { width: 15px; height: 15px; }
+    .device strong { display: block; color: var(--text); font-size: 11.5px; font-weight: 650; }
+    .device small { display: block; margin-top: 2px; color: var(--muted); font-size: 10px; }
+    .tag { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 5px; font: 9.5px var(--mono); font-weight: 750; }
+    .tag.tzt { border: 1px solid rgb(84 192 145 / 22%); color: var(--accent); background: var(--accent-soft); }
+    .tag.http { border: 1px solid rgb(88 166 255 / 22%); color: var(--info); background: rgb(88 166 255 / 10%); }
+    .online { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); font-size: 10.5px; font-weight: 650; }
+    .online i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+    .text-btn { border: none; border-radius: 6px; padding: 4px 6px; color: var(--muted); background: transparent; font-size: 10.5px; }
+    .text-btn:hover { color: var(--text); background: var(--panel-2); }
+    .text-btn.danger:hover { color: var(--danger); background: rgb(248 81 73 / 10%); }
+
+    .log-toolbar { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; padding: 11px 18px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); background: rgb(1 4 9 / 28%); }
+    .segmented { display: flex; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+    .segmented button { border: none; border-radius: 6px; padding: 5px 9px; color: var(--muted); background: transparent; font-size: 10.5px; }
+    .segmented button.active { color: var(--text); background: var(--panel-2); box-shadow: 0 1px 2px rgb(0 0 0 / 24%); }
+    .search { flex: 1; min-width: 190px; display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+    .search svg { width: 13px; height: 13px; color: var(--muted); flex: 0 0 auto; }
+    .search input { width: 100%; border: none; outline: none; color: var(--text); background: transparent; font-size: 11px; }
+    .search input::placeholder { color: #656c76; }
+    .json-toggle { display: flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 10.5px; white-space: nowrap; }
+    .json-toggle input { accent-color: var(--accent); }
+    .log-split { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(340px, .88fr); min-height: 330px; }
+    .log-split.no-json { grid-template-columns: minmax(0, 1fr); }
+    .log-split.no-json .json-panel { display: none; }
+    .log-list { max-height: 350px; overflow: auto; border-right: 1px solid var(--border); }
+    .log-row { display: grid; grid-template-columns: 76px 42px minmax(0, 1fr) 14px; gap: 9px; align-items: center; padding: 10px 14px 10px 18px; border-bottom: 1px solid rgb(47 55 66 / 50%); cursor: pointer; }
+    .log-row:hover { background: rgb(255 255 255 / 2.5%); }
+    .log-row.selected { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+    .log-time { color: var(--muted); font: 10px var(--mono); }
+    .log-level { display: inline-flex; align-items: center; justify-content: center; padding: 2px 0; border-radius: 4px; font: 9px var(--mono); font-weight: 800; letter-spacing: .04em; }
+    .log-level.req { color: var(--info); background: rgb(88 166 255 / 10%); }
+    .log-level.resp { color: var(--accent); background: var(--accent-soft); }
+    .log-level.info { color: var(--text-2); background: rgb(183 189 200 / 10%); }
+    .log-level.error { color: var(--danger); background: rgb(248 81 73 / 12%); }
+    .log-main { min-width: 0; }
+    .log-main strong { display: block; overflow: hidden; color: var(--text); font-size: 11px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+    .log-main small { display: block; margin-top: 3px; overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+    .log-arrow { color: var(--muted); font-size: 15px; }
+    .json-panel { display: flex; flex-direction: column; min-width: 0; padding: 13px 15px; background: rgb(1 4 9 / 32%); }
+    .json-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 9px; }
+    .json-head strong { display: block; color: var(--text); font-size: 11px; }
+    .json-head span { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; }
+    .secondary.small { height: 27px; padding: 0 9px; font-size: 10px; border-radius: 7px; }
+    .json-code { flex: 1; min-height: 220px; max-height: 280px; overflow: auto; margin: 0; padding: 11px; border: 1px solid var(--border); border-radius: 8px; color: var(--text-2); background: var(--bg); font: 10.5px/1.65 var(--mono); white-space: pre; }
+    .json-code .key { color: #79c0ff; }
+    .json-code .string { color: #a5d6ff; }
+    .json-code .number { color: #79c0ff; }
+    .json-code .boolean, .json-code .null { color: #ff7b72; }
+    .json-foot { display: flex; align-items: center; gap: 11px; padding-top: 8px; color: var(--muted); font-size: 10px; }
+    .json-foot .ok { color: var(--accent); font-weight: 750; }
+    .empty { padding: 28px 18px; color: var(--muted); font-size: 11px; text-align: center; }
+
+    .page-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 2px 2px 0; color: var(--muted); font-size: 10.5px; }
+    .footer-left { display: flex; align-items: center; gap: 8px; }
+    .footer-left i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+    .footer-right { font: 10px var(--mono); }
+
+    .modal-backdrop { position: fixed; inset: 0; z-index: 50; display: none; align-items: center; justify-content: center; padding: 20px; background: rgb(0 0 0 / 58%); backdrop-filter: blur(3px); }
+    .modal-backdrop.open { display: flex; }
+    .modal { width: min(440px, 100%); border: 1px solid var(--border-strong); border-radius: 13px; background: var(--panel); box-shadow: 0 22px 60px rgb(0 0 0 / 48%); overflow: hidden; }
+    .modal-head { padding: 16px 18px 12px; border-bottom: 1px solid var(--border); }
+    .modal-head h3 { margin: 0; font-size: 14px; }
+    .modal-head p { margin: 5px 0 0; color: var(--muted); font-size: 10.5px; }
+    .path-bar { margin: 13px 18px 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; color: var(--text-2); background: var(--bg); font: 10.5px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .folder-list { display: grid; gap: 3px; padding: 0 10px 10px; }
+    .folder-item { display: flex; align-items: center; gap: 9px; width: 100%; padding: 9px 10px; border: 1px solid transparent; border-radius: 8px; color: var(--text-2); background: transparent; text-align: left; font-size: 11.5px; }
+    .folder-item svg { width: 15px; height: 15px; color: var(--warning); }
+    .folder-item small { margin-left: auto; color: var(--muted); font-size: 10px; }
+    .folder-item:hover { background: var(--panel-2); }
+    .folder-item.selected { border-color: rgb(84 192 145 / 24%); background: var(--accent-soft); color: var(--text); }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px 15px; border-top: 1px solid var(--border); }
+    .primary { display: inline-flex; align-items: center; justify-content: center; height: 32px; padding: 0 14px; border: none; border-radius: 7px; color: #06120c; background: var(--accent); font-size: 11.5px; font-weight: 750; }
+    .primary:hover { background: var(--accent-strong); }
+
+    .toast { position: fixed; left: 50%; bottom: 28px; z-index: 80; transform: translate(-50%, 12px); padding: 9px 14px; border: 1px solid rgb(84 192 145 / 26%); border-radius: 8px; color: var(--text); background: #1b2631; box-shadow: 0 14px 34px rgb(0 0 0 / 38%); font-size: 11px; opacity: 0; pointer-events: none; transition: .2s ease; }
+    .toast.show { transform: translate(-50%, 0); opacity: 1; }
+
+    @media (max-width: 1080px) {
+      .shell { grid-template-columns: 180px minmax(0, 1fr); }
+      .field-grid { grid-template-columns: minmax(0, 1fr); }
+      .log-split { grid-template-columns: minmax(0, 1fr); }
+      .json-panel { border-top: 1px solid var(--border); }
+      .log-list { border-right: none; }
+    }
+    @media (max-width: 760px) {
+      .shell { grid-template-columns: minmax(0, 1fr); }
+      .sidebar { display: none; }
+      .main { padding: 20px 16px 32px; }
+      .page-head { flex-direction: column; }
+      .service-control { align-items: flex-start; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">L</div>
+      Local Forwarder <span>工作台</span>
+    </div>
+    <div class="topbar-right">
+      <div class="instance-pill"><i></i>实例 XET</div>
+      <div class="avatar">H</div>
+    </div>
+  </header>
+
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="nav-group">
+        <div class="nav-label">Workspace</div>
+        <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>概览</div>
+        <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16M4 12h10M4 17h7"/></svg>请求</div>
+        <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="5" rx="7" ry="3"/><path d="M5 5v7c0 1.7 3.1 3 7 3s7-1.3 7-3V5M5 12v7c0 1.7 3.1 3 7 3s7-1.3 7-3v-7"/></svg>数据</div>
+      </div>
+      <div class="nav-group">
+        <div class="nav-label">Tools</div>
+        <div class="nav-item active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v18M3 12h18"/><circle cx="12" cy="12" r="8.5"/></svg>本地服务</div>
+        <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m8 9-4 3 4 3M16 9l4 3-4 3M14 5l-4 14"/></svg>JSON 可视化</div>
+        <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h7M4 17h7M17 4v7M17 14v6"/><circle cx="17" cy="11" r="2"/></svg>响应对比</div>
+      </div>
+      <div class="nav-group">
+        <div class="nav-label">Settings</div>
+        <div class="nav-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6V21h-4v-.1a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.6-1H3v-4h.1a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3 1.7 1.7 0 0 0 1-1.6V3h4v.1a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.1v4H21a1.7 1.7 0 0 0-1.6 1Z"/></svg>设置</div>
+      </div>
+      <div class="sidebar-foot">本地服务<br />v3.1.8 · macOS</div>
+    </aside>
+
+    <main class="main">
+      <div class="page-head">
+        <div>
+          <div class="eyebrow">Tools · Local Service</div>
+          <h1>本地服务</h1>
+          <p>手机与电脑连接同一 WiFi 后，通过局域网地址访问。配置自动保存，顶部开关统一控制服务启停。</p>
+        </div>
+        <div class="service-control">
+          <div class="status-line" id="statusLine"><span class="dot"></span><span id="statusText">运行中</span></div>
+          <label class="switch" aria-label="本地服务开关">
+            <input id="serviceToggle" type="checkbox" checked />
+            <span class="slider"></span>
+          </label>
+          <div class="listen" id="listenText">0.0.0.0:7778</div>
+        </div>
+      </div>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>服务配置</h2>
+            <p>H5JY.ini / PSWCode.ini 已内置，只需要配置加密目录和路由地址。</p>
+          </div>
+          <div class="save-state" id="saveState">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m5 12 4 4L19 6"/></svg>
+            配置已保存
+          </div>
+        </div>
+        <div class="field-grid">
+          <div class="field">
+            <label for="encDir">加密目录</label>
+            <div class="input-row">
+              <input id="encDir" value="/Users/hdw/Desktop/hscomm32/download" spellcheck="false" />
+              <button class="secondary" id="chooseDir" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>
+                选择
+              </button>
+            </div>
+            <small>支持选择 hscomm32 根目录、download、openssl 或 module 子目录。</small>
+          </div>
+          <div class="field">
+            <label for="routeAddr">路由地址</label>
+            <div class="input-row">
+              <input id="routeAddr" value="123.103.83.98:7777" spellcheck="false" />
+              <span class="protocol-badge">TCP</span>
+            </div>
+            <small>登录、校验密码等请求会转发到该地址。</small>
+          </div>
+        </div>
+        <div class="config-note">
+          <span class="pulse"></span>
+          <span>修改运行中的配置会自动保存并重启服务，手机连接会短暂中断。</span>
+        </div>
+        <div class="lan-bar">
+          <div><span class="lan-label">局域网地址</span><code>http://192.168.70.131:7778/DownLoad/</code></div>
+          <button class="ghost" id="copyLan" type="button">复制</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>在线连接 <span class="count-badge" id="connCount">2</span></h2>
+            <p>手机连接后会实时出现在这里，断开后自动移除。</p>
+          </div>
+          <span class="auto-refresh"><i></i>自动刷新</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>设备</th>
+                <th>IP 地址</th>
+                <th>协议</th>
+                <th>连接时间</th>
+                <th>持续</th>
+                <th>状态</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="connBody">
+              <tr>
+                <td>
+                  <div class="device">
+                    <div class="device-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M10 18.5h4"/></svg></div>
+                    <div><strong>iPhone 15 Pro</strong><small>iOS · Safari</small></div>
+                  </div>
+                </td>
+                <td><code>192.168.70.63</code></td>
+                <td><span class="tag tzt">TZT</span></td>
+                <td>09:51:22</td>
+                <td>12m 08s</td>
+                <td><span class="online"><i></i>在线</span></td>
+                <td><button class="text-btn danger disconnect" type="button">断开</button></td>
+              </tr>
+              <tr>
+                <td>
+                  <div class="device">
+                    <div class="device-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 18h6"/></svg></div>
+                    <div><strong>iPad Air</strong><small>iPadOS · 文件下载</small></div>
+                  </div>
+                </td>
+                <td><code>192.168.70.88</code></td>
+                <td><span class="tag http">HTTP</span></td>
+                <td>09:48:10</td>
+                <td>15m 20s</td>
+                <td><span class="online"><i></i>在线</span></td>
+                <td><button class="text-btn danger disconnect" type="button">断开</button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>运行日志 <span class="count-badge">实时</span></h2>
+            <p>记录连接、请求和上游响应；点击一条日志即可查看 JSON。</p>
+          </div>
+          <button class="text-btn" id="clearLogs" type="button">清空</button>
+        </div>
+        <div class="log-toolbar">
+          <div class="segmented" id="levelFilter">
+            <button type="button" class="active" data-level="all">全部</button>
+            <button type="button" data-level="req">请求</button>
+            <button type="button" data-level="resp">响应</button>
+            <button type="button" data-level="error">错误</button>
+          </div>
+          <label class="search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+            <input id="logSearch" placeholder="搜索 Action、IP、关键字" />
+          </label>
+          <label class="json-toggle"><input id="jsonToggle" type="checkbox" checked />JSON 可视化</label>
+        </div>
+        <div class="log-split" id="logSplit">
+          <div class="log-list" id="logList">
+            <div class="log-row selected" data-level="req" data-title="Action=40141" data-meta="192.168.70.63 · 12ms · 09:51:22.418" data-status="200 OK" data-duration="12 ms" data-route="→ 123.103.83.98:7777" data-json='{"request":{"action":"40141","clientIp":"192.168.70.63","protocol":"TZT","route":"123.103.83.98:7777"},"response":{"errorNo":"0","modulus":"A1B2C3D4E5F6...","durationMs":12}}'>
+              <span class="log-time">09:51:22.418</span><span class="log-level req">REQ</span>
+              <div class="log-main"><strong>Action=40141 获取模数</strong><small>192.168.70.63 · 12ms</small></div><span class="log-arrow">›</span>
+            </div>
+            <div class="log-row" data-level="resp" data-title="200 OK · Action=40141" data-meta="192.168.70.63 · 12ms · 09:51:22.431" data-status="200 OK" data-duration="12 ms" data-route="→ 123.103.83.98:7777" data-json='{"Action":"40141","ErrorNo":"0","ErrorMessage":"","Forwarded":"1","Route":"123.103.83.98:7777","DurationMs":12}'>
+              <span class="log-time">09:51:22.431</span><span class="log-level resp">RESP</span>
+              <div class="log-main"><strong>200 OK · Action=40141</strong><small>Modulus 已返回 · 12ms</small></div><span class="log-arrow">›</span>
+            </div>
+            <div class="log-row" data-level="req" data-title="Action=40143 校验密码" data-meta="192.168.70.63 · 8ms · 09:51:25.102" data-status="200 OK" data-duration="16 ms" data-route="→ 123.103.83.98:7777" data-json='{"Action":"40143","Password":"******","Route":"123.103.83.98:7777","DurationMs":8}'>
+              <span class="log-time">09:51:25.102</span><span class="log-level req">REQ</span>
+              <div class="log-main"><strong>Action=40143 校验密码</strong><small>192.168.70.63 · 8ms</small></div><span class="log-arrow">›</span>
+            </div>
+            <div class="log-row" data-level="resp" data-title="200 OK · Action=40143" data-meta="192.168.70.63 · 16ms · 09:51:25.118" data-status="200 OK" data-duration="16 ms" data-route="→ 123.103.83.98:7777" data-json='{"Action":"40143","ErrorNo":"0","ErrorMessage":"","Forwarded":"1","DurationMs":16}'>
+              <span class="log-time">09:51:25.118</span><span class="log-level resp">RESP</span>
+              <div class="log-main"><strong>200 OK · Action=40143</strong><small>密码已解密并转发 · 16ms</small></div><span class="log-arrow">›</span>
+            </div>
+            <div class="log-row" data-level="info" data-title="TZT 连接建立" data-meta="192.168.70.63:65048 → 123.103.83.98:7777" data-status="CONNECTED" data-duration="—" data-route="TCP 原始连接" data-json='{"Event":"tcp.connect","Client":"192.168.70.63:65048","Upstream":"123.103.83.98:7777","Protocol":"TZT"}'>
+              <span class="log-time">09:51:30.004</span><span class="log-level info">INFO</span>
+              <div class="log-main"><strong>TZT 连接建立</strong><small>192.168.70.63:65048 → 123.103.83.98:7777</small></div><span class="log-arrow">›</span>
+            </div>
+            <div class="log-row" data-level="error" data-title="上游连接超时" data-meta="route=123.103.83.98:7777 · 30000ms" data-status="ERROR" data-duration="30000 ms" data-route="→ 123.103.83.98:7777" data-json='{"Event":"upstream.timeout","Route":"123.103.83.98:7777","TimeoutMs":30000,"Error":"connect ETIMEDOUT"}'>
+              <span class="log-time">09:52:01.223</span><span class="log-level error">ERROR</span>
+              <div class="log-main"><strong>上游连接超时</strong><small>route=123.103.83.98:7777 · 30000ms</small></div><span class="log-arrow">›</span>
+            </div>
+          </div>
+          <aside class="json-panel" id="jsonPanel">
+            <div class="json-head">
+              <div><strong>JSON 预览</strong><span id="jsonMeta">Action=40141 · 09:51:22.418</span></div>
+              <button class="secondary small" id="openJson" type="button">在 JSON 可视化中打开</button>
+            </div>
+            <pre class="json-code" id="jsonCode"></pre>
+            <div class="json-foot"><span class="ok" id="jsonStatus">200 OK</span><span id="jsonDuration">12 ms</span><span id="jsonRoute">→ 123.103.83.98:7777</span></div>
+          </aside>
+        </div>
+      </section>
+
+      <footer class="page-footer">
+        <div class="footer-left"><i></i><span id="footerStatus">本地服务运行中 · 监听 0.0.0.0:7778 · 2 个在线连接</span></div>
+        <div class="footer-right">Local Forwarder 3.1.8</div>
+      </footer>
+    </main>
+  </div>
+
+  <div class="modal-backdrop" id="dirModal">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="选择加密目录">
+      <div class="modal-head"><h3>选择加密目录</h3><p>选择 hscomm32 根目录或其子目录，密钥文件会自动向上查找。</p></div>
+      <div class="path-bar">/Users/hdw/Desktop/hscomm32</div>
+      <div class="folder-list" id="folderList">
+        <button class="folder-item selected" type="button" data-path="/Users/hdw/Desktop/hscomm32"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>hscomm32<small>根目录</small></button>
+        <button class="folder-item" type="button" data-path="/Users/hdw/Desktop/hscomm32/download"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>download<small>资源目录</small></button>
+        <button class="folder-item" type="button" data-path="/Users/hdw/Desktop/hscomm32/openssl"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>openssl<small>密钥目录</small></button>
+        <button class="folder-item" type="button" data-path="/Users/hdw/Desktop/hscomm32/module"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>module<small>模块目录</small></button>
+      </div>
+      <div class="modal-actions"><button class="ghost" id="cancelDir" type="button">取消</button><button class="primary" id="confirmDir" type="button">选择此目录</button></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const encDir = document.getElementById('encDir');
+    const routeAddr = document.getElementById('routeAddr');
+    const saveState = document.getElementById('saveState');
+    const serviceToggle = document.getElementById('serviceToggle');
+    const statusLine = document.getElementById('statusLine');
+    const statusText = document.getElementById('statusText');
+    const listenText = document.getElementById('listenText');
+    const footerStatus = document.getElementById('footerStatus');
+    const jsonCode = document.getElementById('jsonCode');
+    const jsonMeta = document.getElementById('jsonMeta');
+    const jsonStatus = document.getElementById('jsonStatus');
+    const jsonDuration = document.getElementById('jsonDuration');
+    const jsonRoute = document.getElementById('jsonRoute');
+    const logList = document.getElementById('logList');
+    const logSplit = document.getElementById('logSplit');
+    const jsonToggle = document.getElementById('jsonToggle');
+    const dirModal = document.getElementById('dirModal');
+    const toast = document.getElementById('toast');
+    let saveTimer;
+    let selectedPath = '/Users/hdw/Desktop/hscomm32';
+
+    function showToast(message) {
+      toast.textContent = message;
+      toast.classList.add('show');
+      clearTimeout(showToast.timer);
+      showToast.timer = setTimeout(() => toast.classList.remove('show'), 1800);
+    }
+
+    function highlightJson(value) {
+      const text = JSON.stringify(JSON.parse(value), null, 2);
+      return text.replace(/("(?:\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"\\s*:?|\\btrue\\b|\\bfalse\\b|\\bnull\\b|-?\\d+(?:\\.\\d*)?(?:[eE][+\\-]?\\d+)?)/g, (match) => {
+        let cls = 'number';
+        if (match.startsWith('"')) cls = match.endsWith(':') ? 'key' : 'string';
+        else if (match === 'true' || match === 'false') cls = 'boolean';
+        else if (match === 'null') cls = 'null';
+        return '<span class="' + cls + '">' + match + '</span>';
+      });
+    }
+
+    function selectLog(row) {
+      document.querySelectorAll('.log-row').forEach((item) => item.classList.remove('selected'));
+      row.classList.add('selected');
+      jsonCode.innerHTML = highlightJson(row.dataset.json);
+      jsonMeta.textContent = row.dataset.title + ' · ' + row.querySelector('.log-time').textContent;
+      jsonStatus.textContent = row.dataset.status;
+      jsonDuration.textContent = row.dataset.duration;
+      jsonRoute.textContent = row.dataset.route;
+    }
+
+    function markSaving() {
+      saveState.classList.add('saving');
+      saveState.innerHTML = '<span class="spinner"></span> 正在保存…';
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => {
+        saveState.classList.remove('saving');
+        saveState.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m5 12 4 4L19 6"/></svg> 配置已保存';
+        showToast(serviceToggle.checked ? '配置已保存，服务已自动重启' : '配置已保存');
+      }, 650);
+    }
+
+    document.querySelectorAll('.log-row').forEach((row) => {
+      row.addEventListener('click', () => selectLog(row));
+    });
+    selectLog(document.querySelector('.log-row.selected'));
+
+    [encDir, routeAddr].forEach((input) => input.addEventListener('input', markSaving));
+
+    serviceToggle.addEventListener('change', () => {
+      const running = serviceToggle.checked;
+      statusLine.classList.toggle('stopped', !running);
+      statusText.textContent = running ? '运行中' : '已停止';
+      listenText.textContent = running ? '0.0.0.0:7778' : '服务已停止';
+      footerStatus.textContent = running ? '本地服务运行中 · 监听 0.0.0.0:7778 · 2 个在线连接' : '本地服务已停止';
+      showToast(running ? '本地服务已启动' : '本地服务已停止');
+    });
+
+    document.getElementById('chooseDir').addEventListener('click', () => dirModal.classList.add('open'));
+    document.getElementById('cancelDir').addEventListener('click', () => dirModal.classList.remove('open'));
+    dirModal.addEventListener('click', (event) => { if (event.target === dirModal) dirModal.classList.remove('open'); });
+    document.getElementById('folderList').addEventListener('click', (event) => {
+      const item = event.target.closest('.folder-item');
+      if (!item) return;
+      document.querySelectorAll('.folder-item').forEach((folder) => folder.classList.remove('selected'));
+      item.classList.add('selected');
+      selectedPath = item.dataset.path;
+      document.querySelector('.path-bar').textContent = selectedPath;
+    });
+    document.getElementById('confirmDir').addEventListener('click', () => {
+      encDir.value = selectedPath;
+      dirModal.classList.remove('open');
+      markSaving();
+    });
+
+    document.getElementById('copyLan').addEventListener('click', () => showToast('局域网地址已复制'));
+
+    document.getElementById('connBody').addEventListener('click', (event) => {
+      const button = event.target.closest('.disconnect');
+      if (!button) return;
+      button.closest('tr').remove();
+      const count = document.querySelectorAll('#connBody tr').length;
+      document.getElementById('connCount').textContent = String(count);
+      footerStatus.textContent = '本地服务运行中 · 监听 0.0.0.0:7778 · ' + count + ' 个在线连接';
+      showToast('连接已断开');
+    });
+
+    document.querySelectorAll('#levelFilter button').forEach((button) => {
+      button.addEventListener('click', () => {
+        document.querySelectorAll('#levelFilter button').forEach((item) => item.classList.remove('active'));
+        button.classList.add('active');
+        filterLogs();
+      });
+    });
+
+    document.getElementById('logSearch').addEventListener('input', filterLogs);
+
+    function filterLogs() {
+      const active = document.querySelector('#levelFilter button.active').dataset.level;
+      const query = document.getElementById('logSearch').value.trim().toLowerCase();
+      document.querySelectorAll('.log-row').forEach((row) => {
+        const levelMatch = active === 'all' || row.dataset.level === active;
+        const textMatch = query === '' || row.textContent.toLowerCase().includes(query);
+        row.style.display = levelMatch && textMatch ? '' : 'none';
+      });
+    }
+
+    jsonToggle.addEventListener('change', () => {
+      logSplit.classList.toggle('no-json', !jsonToggle.checked);
+    });
+
+    document.getElementById('openJson').addEventListener('click', () => {
+      showToast('已回填到 JSON 可视化页面');
+    });
+
+    document.getElementById('clearLogs').addEventListener('click', () => {
+      logList.innerHTML = '<div class="empty">暂无日志</div>';
+      jsonCode.innerHTML = '';
+      jsonMeta.textContent = '选择一条日志查看 JSON';
+      jsonStatus.textContent = '—';
+      jsonDuration.textContent = '—';
+      jsonRoute.textContent = '';
+    });
+  </script>
+</body>
+</html>

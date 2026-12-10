@@ -59,6 +59,32 @@ test("recovers shared local variables from the legacy local text", async () => {
   assert.deepEqual((workspace.instances[0] as any)?.loginCache, { TOKEN: "login-token" });
 });
 
+test("migrates legacy local service INI paths inside each proxy instance", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "proxy-workspace-"));
+  const workspacePath = path.join(directory, "instances.json");
+  const config = {
+    ...createDefaultConfig(),
+    localService: {
+      enabled: true,
+      h5jyIniPath: "/tmp/hscomm32/module/H5JY.ini",
+      pswCodeIniPath: "/tmp/hscomm32/module/PSWCode.ini",
+    },
+  };
+  await writeFile(workspacePath, JSON.stringify({
+    version: 1,
+    selectedInstanceId: "first",
+    instances: [{ id: "first", name: "旧代理", config, loginCache: {} }],
+  }), "utf8");
+
+  const workspace = await new ProxyWorkspaceStore(workspacePath).load(async () => { throw new Error("fallback should not run"); });
+
+  assert.deepEqual(workspace.instances[0]?.config.localService, {
+    enabled: true,
+    encryptionDirectory: "/tmp/hscomm32",
+    routeAddress: "123.103.83.98:7777",
+  });
+});
+
 test("saves and reloads multiple proxy instances", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "proxy-workspace-") );
   const store = new ProxyWorkspaceStore(path.join(directory, "instances.json"));

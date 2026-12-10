@@ -1,10 +1,12 @@
 import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { AppConfig, LogEntry, LogUpdate, RuntimeStatus } from "../../shared/contracts";
+import type { AppConfig, LocalServerStatus, LocalServiceStatus, LocalServiceTestRequest, LocalServiceTestResponse, LogEntry, LogUpdate, RuntimeStatus } from "../../shared/contracts";
 import { getAppConfigValidationError, isValidAppConfig } from "../../shared/validation";
 import { FileCache } from "../cache/file-cache";
 import { HttpProxy, type HttpProxyAddress, type HttpProxyOptions, type HttpProxyStats, type TcpBridgeLike } from "../http/http-proxy";
+import { LocalServer, type LocalServerOptions } from "../local-service/local-server";
+import { LocalService } from "../local-service/local-service";
 import { TcpBridgePool } from "../tcp/tcp-bridge";
 import { createTztCodec, type TztCodec } from "../tcp/tzt-codec";
 import { isAutoRecoverablePort, recoverOccupiedPort } from "./port-recovery";
@@ -40,6 +42,14 @@ interface HttpRuntime extends TcpBridgeLike {
   setMockRules?(rules: NonNullable<AppConfig["mockRules"]>): void;
 }
 
+interface LocalServerRuntime {
+  start(): Promise<LocalServerStatus>;
+  stop(): Promise<LocalServerStatus>;
+  status(): LocalServerStatus;
+  clearLogs(): LocalServerStatus;
+  disconnectConnection(id: string): LocalServerStatus;
+}
+
 export interface ForwardingServiceOptions {
   config: AppConfig;
   configStore?: { save(config: AppConfig): Promise<void> };
@@ -49,6 +59,10 @@ export interface ForwardingServiceOptions {
   tcpFactory?: (options: ConstructorParameters<typeof TcpBridgePool>[0]) => TcpBridgeLike & { close(): Promise<void>; getConnectionCount?: () => number };
   cacheFactory?: (options: { rootDir: string }) => Pick<FileCache, "close" | "getOrDownload" | "remove">;
   recoverOccupiedPort?: (port: number) => Promise<void>;
+  /** 内置 H5JY.ini / PSWCode.ini 所在目录。 */
+  localServiceConfigDirectory?: string;
+  /** 本地服务器工厂；测试可替换，生产默认监听 0.0.0.0:7778。 */
+  localServerFactory?: (options: LocalServerOptions) => LocalServerRuntime;
 }
 
 function cloneConfig(config: AppConfig): AppConfig {
@@ -59,6 +73,7 @@ function withoutHotConfig(config: AppConfig): AppConfig {
   const runtimeConfig = cloneConfig(config);
   delete runtimeConfig.request;
   delete runtimeConfig.mockRules;
+  delete runtimeConfig.localService;
   return runtimeConfig;
 }
 
@@ -71,6 +86,8 @@ export class ForwardingService {
   private readonly cacheFactory: NonNullable<ForwardingServiceOptions["cacheFactory"]>;
   private readonly recoverOccupiedPort: NonNullable<ForwardingServiceOptions["recoverOccupiedPort"]>;
   private readonly injectedCodec: TztCodec | undefined;
+  private readonly localService: LocalService;
+  private readonly localServer: LocalServerRuntime;
   private http: HttpRuntime | undefined;
   private tcp: (TcpBridgeLike & { close(): Promise<void>; getConnectionCount?: () => number }) | undefined;
   private codec: TztCodec | undefined;
@@ -98,6 +115,15 @@ export class ForwardingService {
     this.cacheFactory = options.cacheFactory ?? ((cacheOptions) => new FileCache(cacheOptions));
     this.recoverOccupiedPort = options.recoverOccupiedPort ?? recoverOccupiedPort;
     this.injectedCodec = options.codec;
+    this.localService = new LocalService(this.config.localService, {
+      configDirectory: options.localServiceConfigDirectory,
+    });
+    const localServerOptions: LocalServerOptions = {
+      localService: this.localService,
+      onLog: (entry) => this.appendLogEntry(entry),
+      onLoginValuesChanged: (values) => this.onLoginValuesChanged?.(values),
+    };
+    this.localServer = options.localServerFactory?.(localServerOptions) ?? new LocalServer(localServerOptions);
   }
 
   public async start(): Promise<RuntimeStatus> {
@@ -117,6 +143,8 @@ export class ForwardingService {
     this.error = undefined;
     const created: Array<() => Promise<void>> = [];
     try {
+      // 本地服务配置缺失或密钥错误只影响本地拦截能力，不能让代理启动失败。
+      await this.localService.reload().catch(() => undefined);
       const rootDir = this.config.cache.rootDir || path.join(os.tmpdir(), "local-forwarder-cache");
       this.cache = this.cacheFactory({ rootDir });
       created.push(async () => { await this.cache?.close(); this.cache = undefined; });
@@ -141,6 +169,7 @@ export class ForwardingService {
         accounts: this.config.accounts,
         tcpTargets: this.config.tcpTargets,
         tcpBridge: this.tcp,
+        localService: this.localService,
         cache: this.cache,
         cacheConfig: this.config.cache,
         cacheCodec: this.config.cache.decryptEnabled ? codec : undefined,
@@ -286,15 +315,53 @@ export class ForwardingService {
       throw new Error("stop the service before changing configuration");
     }
     const previous = this.config;
+    const localServerWasRunning = this.localServer.status().state === "running";
+    const localServiceChanged = !isDeepStrictEqual(previous.localService, config.localService);
+    if (localServerWasRunning && localServiceChanged) await this.localServer.stop();
     this.config = cloneConfig(config);
     this.http?.setMockRules?.(this.config.mockRules ?? []);
     try {
       await this.configStore?.save(this.config);
+      await this.localService.configure(this.config.localService);
     } catch (error) {
       this.config = previous;
       this.http?.setMockRules?.(previous.mockRules ?? []);
+      await this.localService.configure(previous.localService).catch(() => undefined);
+      if (localServerWasRunning && localServiceChanged && previous.localService?.enabled === true) await this.localServer.start();
       throw error;
     }
+    if (localServerWasRunning && localServiceChanged && this.config.localService?.enabled === true) await this.localServer.start();
+  }
+
+  public getLocalServiceStatus(): LocalServiceStatus {
+    return { ...this.localService.status(), server: this.localServer.status() };
+  }
+
+  public async reloadLocalService(): Promise<LocalServiceStatus> {
+    const status = await this.localService.reload();
+    return { ...status, server: this.localServer.status() };
+  }
+
+  public async startLocalService(): Promise<LocalServiceStatus> {
+    const server = await this.localServer.start();
+    return { ...this.localService.status(), server };
+  }
+
+  public async stopLocalService(): Promise<LocalServiceStatus> {
+    const server = await this.localServer.stop();
+    return { ...this.localService.status(), server };
+  }
+
+  public clearLocalServiceLogs(): LocalServiceStatus {
+    return { ...this.localService.status(), server: this.localServer.clearLogs() };
+  }
+
+  public disconnectLocalServiceConnection(id: string): LocalServiceStatus {
+    return { ...this.localService.status(), server: this.localServer.disconnectConnection(id) };
+  }
+
+  public async testLocalService(request: LocalServiceTestRequest): Promise<LocalServiceTestResponse> {
+    return this.localService.test(request);
   }
 
   public mergeLocalValues(values: Record<string, string>): void {

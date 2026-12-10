@@ -38,3 +38,11 @@ test("each default config receives its own forwarding target objects", () => {
   assert.notEqual(first, second);
   assert.notEqual(first[0], second[0]);
 });
+
+test("new proxy configs start with local service disabled and the production route", () => {
+  assert.deepEqual(createDefaultConfig().localService, {
+    enabled: false,
+    encryptionDirectory: "",
+    routeAddress: "123.103.83.98:7777",
+  });
+});

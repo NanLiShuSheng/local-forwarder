@@ -1,6 +1,6 @@
 {
   "name": "local-forwarder",
-  "version": "3.1.7",
+  "version": "3.5.1",
   "description": "A local HTTP, HTTPS, and TZT forwarding service",
   "author": "Local Forwarder",
   "private": true,

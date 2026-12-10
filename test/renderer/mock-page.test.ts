@@ -207,7 +207,7 @@ test("rule testing uses the editable request input and falls back to reqxml iden
 
 test("mock navigation and activity log actions are wired into the workspace", async () => {
   const appSource = await readFile("src/renderer/App.tsx", "utf8");
-  assert.deepEqual(workspaceGroups.run.items.map((item) => item.route), ["workbench", "debug", "activity", "json", "mock"]);
+  assert.deepEqual(workspaceGroups.run.items.map((item) => item.route), ["workbench", "debug", "activity", "json", "mock", "local-service"]);
   assert.match(appSource, /<PagePane active=\{route === "mock"\}>/);
   assert.match(appSource, /<MockPage key=\{selectedInstance\?\.id/);
   assert.match(appSource, /onTestMock=\{\(request\) => window\.forwarder\.testMock\(request\)\}/);

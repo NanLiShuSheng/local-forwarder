@@ -5,6 +5,7 @@ import { parseLocalCacheText } from "../../shared/local-cache";
 import { ensureDefaultLocalValues } from "../../shared/local-values";
 import { isValidProxyWorkspace } from "../../shared/validation";
 import { createDefaultWorkspace } from "../config/model";
+import { migrateLocalServiceConfig } from "../config/config-store";
 
 function cloneWorkspace(workspace: ProxyWorkspace): ProxyWorkspace {
   return JSON.parse(JSON.stringify(workspace)) as ProxyWorkspace;
@@ -34,6 +35,24 @@ function migrateWorkspace(value: unknown): ProxyWorkspace {
   };
 }
 
+/** 在验证工作区之前迁移每个实例里的旧版本地服务配置。 */
+function migrateWorkspaceLocalService(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  const workspace = value as Record<string, unknown>;
+  if (!Array.isArray(workspace.instances)) return value;
+  return {
+    ...workspace,
+    instances: workspace.instances.map((instance) => {
+      if (typeof instance !== "object" || instance === null || Array.isArray(instance)) return instance;
+      const record = instance as Record<string, unknown>;
+      if (typeof record.config !== "object" || record.config === null || Array.isArray(record.config)) return instance;
+      const config = record.config as Record<string, unknown>;
+      if (config.localService === undefined) return instance;
+      return { ...record, config: { ...config, localService: migrateLocalServiceConfig(config.localService) } };
+    }),
+  };
+}
+
 export class ProxyWorkspaceStore {
   public constructor(private readonly filePath: string) {}
 
@@ -54,6 +73,7 @@ export class ProxyWorkspaceStore {
     } catch (error) {
       throw new Error("Invalid proxy workspace", { cause: error });
     }
+    parsed = migrateWorkspaceLocalService(parsed);
     if (!isValidProxyWorkspace(parsed)) throw new Error("Invalid proxy workspace");
     const migrated = migrateWorkspace(parsed);
     await this.save(migrated);

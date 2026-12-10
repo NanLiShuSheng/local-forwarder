@@ -1,4 +1,4 @@
-import type { AppConfig, ManualRequestConfig, MockTestRequest, ProxyWorkspace, ResponseCompareRequest } from "./contracts";
+import type { AppConfig, LocalServiceTestRequest, ManualRequestConfig, MockTestRequest, ProxyWorkspace, ResponseCompareRequest } from "./contracts";
 import {
   MAX_MOCK_DELAY_MS,
   MAX_MOCK_HEADERS,
@@ -188,7 +188,7 @@ export function getAppConfigValidationError(value: unknown): string | undefined 
     "mapValues",
     "accounts",
     "cache",
-  ], ["legacy", "projectPath", "localText", "request", "stringTool", "forwardingAddressHistory", "mockRules"])) return "root";
+  ], ["legacy", "projectPath", "localText", "request", "stringTool", "localService", "forwardingAddressHistory", "mockRules"])) return "root";
 
   const server = value.server;
   if (!isRecord(server)) return "server";
@@ -264,6 +264,10 @@ export function getAppConfigValidationError(value: unknown): string | undefined 
     const mockRulesField = getMockRulesValidationError(value.mockRules);
     if (mockRulesField !== undefined) return mockRulesField;
   }
+  if (value.localService !== undefined) {
+    const localServiceField = getLocalServiceConfigValidationError(value.localService);
+    if (localServiceField !== undefined) return localServiceField;
+  }
 
   if (!isRecord(value.localValues)) return "localValues";
   for (const [key, entry] of Object.entries(value.localValues)) {
@@ -294,6 +298,38 @@ export function getAppConfigValidationError(value: unknown): string | undefined 
 
 export function isValidAppConfig(value: unknown): value is AppConfig {
   return getAppConfigValidationError(value) === undefined;
+}
+
+/** 校验本地服务配置；目录和路由允许为空，实际错误在运行时状态中展示。 */
+export function getLocalServiceConfigValidationError(value: unknown): string | undefined {
+  if (!isRecord(value)) return "localService";
+  if (!hasOnlyKeys(value, ["enabled", "encryptionDirectory", "routeAddress"])) return "localService";
+  if (typeof value.enabled !== "boolean") return "localService.enabled";
+  for (const field of ["encryptionDirectory", "routeAddress"] as const) {
+    if (typeof value[field] !== "string" || value[field].length > 4096) return `localService.${field}`;
+  }
+  return undefined;
+}
+
+/** 校验本地服务测试请求，避免渲染进程传入任意大对象或非法 Action。 */
+export function getLocalServiceTestRequestValidationError(value: unknown): string | undefined {
+  if (!isRecord(value)) return "localServiceTest";
+  if (!hasOnlyKeys(value, ["action", "params"])) return "localServiceTest";
+  if (typeof value.action !== "string" || !/^\d{1,12}$/.test(value.action)) return "localServiceTest.action";
+  if (!isRecord(value.params)) return "localServiceTest.params";
+  const entries = Object.entries(value.params);
+  if (entries.length > 256) return "localServiceTest.params";
+  let totalBytes = 0;
+  for (const [key, entry] of entries) {
+    if (key.length === 0 || key.length > 128 || typeof entry !== "string") return `localServiceTest.params.${key}`;
+    totalBytes += utf8ByteLength(key) + utf8ByteLength(entry);
+    if (totalBytes > 2 * 1024 * 1024) return "localServiceTest.params";
+  }
+  return undefined;
+}
+
+export function isValidLocalServiceTestRequest(value: unknown): value is LocalServiceTestRequest {
+  return getLocalServiceTestRequestValidationError(value) === undefined;
 }
 
 export function isValidProxyWorkspace(value: unknown): value is ProxyWorkspace {

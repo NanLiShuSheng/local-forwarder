@@ -4,6 +4,7 @@ import { getAppConfigValidationError } from "../../shared/validation";
 import { createDefaultConfig, type InternalConfig } from "./model";
 import { assertConfigDataLimits, ConfigParseError, importLegacyConfig } from "./legacy-parser";
 import type { AppConfig } from "../../shared/contracts";
+import { DEFAULT_LOCAL_SERVICE_ROUTE_ADDRESS } from "../../shared/config-defaults";
 
 function assertValidConfig(config: AppConfig, filename: string): void {
   const field = getAppConfigValidationError(config);
@@ -16,6 +17,23 @@ function withLegacy(config: AppConfig): InternalConfig {
   return {
     ...config,
     legacy: config.legacy ?? createDefaultConfig().legacy,
+  };
+}
+
+/** 将旧版两个 INI 路径迁移为加密目录，并补上默认路由地址。 */
+export function migrateLocalServiceConfig(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  const legacyIniPath = typeof value.h5jyIniPath === "string" ? value.h5jyIniPath.replace(/\\/g, "/") : "";
+  const moduleIndex = legacyIniPath.toLowerCase().lastIndexOf("/module/");
+  const legacyEncryptionDirectory = moduleIndex >= 0
+    ? legacyIniPath.slice(0, moduleIndex)
+    : legacyIniPath === ""
+      ? ""
+      : path.dirname(legacyIniPath);
+  return {
+    enabled: value.enabled === true,
+    encryptionDirectory: typeof value.encryptionDirectory === "string" ? value.encryptionDirectory : legacyEncryptionDirectory,
+    routeAddress: typeof value.routeAddress === "string" ? value.routeAddress : DEFAULT_LOCAL_SERVICE_ROUTE_ADDRESS,
   };
 }
 
@@ -208,6 +226,9 @@ export function parseInternalJson(text: string, filename = "internal.json"): Int
     throw new ConfigParseError(filename, "root", "invalid JSON", error);
   }
   assertConfigDataLimits(parsed, filename);
+  if (isRecord(parsed) && parsed.localService !== undefined) {
+    parsed = { ...parsed, localService: migrateLocalServiceConfig(parsed.localService) };
+  }
   const field = getAppConfigValidationError(parsed);
   if (field !== undefined) throw new ConfigParseError(filename, field, "invalid internal configuration");
   if (!isRecord(parsed)) throw new ConfigParseError(filename, "root", "invalid internal configuration");

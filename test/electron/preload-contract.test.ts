@@ -26,6 +26,14 @@ test("compiled sandbox preload has no runtime dependency on shared contracts", (
   assert.match(preload, /onDecryptionProgress/);
   assert.match(preload, /sendRequest/);
   assert.match(preload, /compareRequests/);
+  assert.match(preload, /getLocalServiceStatus: \(\) => (?:ipcRenderer|electron_1\.ipcRenderer)\.invoke\(IPC_CHANNELS\.localServiceStatus\)/);
+  assert.match(preload, /reloadLocalService: \(\) => (?:ipcRenderer|electron_1\.ipcRenderer)\.invoke\(IPC_CHANNELS\.localServiceReload\)/);
+  assert.match(preload, /startLocalService: \(\) => (?:ipcRenderer|electron_1\.ipcRenderer)\.invoke\(IPC_CHANNELS\.localServiceStart\)/);
+  assert.match(preload, /stopLocalService: \(\) => (?:ipcRenderer|electron_1\.ipcRenderer)\.invoke\(IPC_CHANNELS\.localServiceStop\)/);
+  assert.match(preload, /testLocalService: \(request\) => (?:ipcRenderer|electron_1\.ipcRenderer)\.invoke\(IPC_CHANNELS\.localServiceTest, request\)/);
+  assert.match(preload, /selectLocalServiceDirectory: \(\) => (?:ipcRenderer|electron_1\.ipcRenderer)\.invoke\(IPC_CHANNELS\.localServiceSelectDirectory\)/);
+  assert.match(preload, /disconnectLocalServiceConnection: \(id\) => (?:ipcRenderer|electron_1\.ipcRenderer)\.invoke\(IPC_CHANNELS\.localServiceDisconnect, id\)/);
+  assert.match(preload, /clearLocalServiceLogs: \(\) => (?:ipcRenderer|electron_1\.ipcRenderer)\.invoke\(IPC_CHANNELS\.localServiceClearLogs\)/);
   assert.match(preload, /copyMockRules: \(sourceInstanceId, targetInstanceIds\) => (?:ipcRenderer|electron_1\.ipcRenderer)\.invoke\(IPC_CHANNELS\.copyMockRules, sourceInstanceId, targetInstanceIds\)/);
   assert.match(preload, /getMapValues/);
   assert.match(preload, /saveMapValues/);

@@ -77,7 +77,7 @@ test("core feature events stay in the analytics whitelist", () => {
 });
 
 test("page navigation and core page actions are instrumented", async () => {
-  const [app, mockPage, dataPage, buildPage, jsonPage, comparePage, stringPage, workspacePages] = await Promise.all([
+  const [app, mockPage, dataPage, buildPage, jsonPage, comparePage, stringPage, localServicePage, workspacePages] = await Promise.all([
     readFile("src/renderer/App.tsx", "utf8"),
     readFile("src/renderer/components/MockPage.tsx", "utf8"),
     readFile("src/renderer/components/DataBrowserPage.tsx", "utf8"),
@@ -85,6 +85,7 @@ test("page navigation and core page actions are instrumented", async () => {
     readFile("src/renderer/components/JsonPreviewPage.tsx", "utf8"),
     readFile("src/renderer/components/ResponseComparePage.tsx", "utf8"),
     readFile("src/renderer/components/StringToolPage.tsx", "utf8"),
+    readFile("src/renderer/components/LocalServicePage.tsx", "utf8"),
     readFile("src/renderer/components/WorkspacePages.tsx", "utf8"),
   ]);
 
@@ -111,6 +112,9 @@ test("page navigation and core page actions are instrumented", async () => {
   assert.match(stringPage, /trackUsage\("string_run"/);
   assert.match(stringPage, /trackUsage\("string_copy"/);
   assert.match(stringPage, /trackUsage\("string_clear"/);
+  assert.match(localServicePage, /trackUsage\("local_service_save"/);
+  assert.match(localServicePage, /trackUsage\("local_service_start"/);
+  assert.match(localServicePage, /trackUsage\("local_service_stop"/);
   assert.match(workspacePages, /trackUsage\("logs_export"/);
   assert.match(workspacePages, /trackUsage\("logs_clear"/);
 });

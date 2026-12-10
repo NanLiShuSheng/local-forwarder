@@ -10,13 +10,13 @@ import { ConfigStore } from "../src/core/config/config-store";
 import { createDefaultConfig } from "../src/core/config/model";
 import { ForwardingServiceManager } from "../src/core/runtime/forwarding-service-manager";
 import { ProxyWorkspaceStore } from "../src/core/runtime/proxy-workspace-store";
-import { getDecryptionPreferencesPath, getEncryptionEncoderPath, getEncryptionPreferencesPath, getPreloadPath, getRendererIndexPath } from "./paths";
+import { getDecryptionPreferencesPath, getEncryptionEncoderPath, getEncryptionPreferencesPath, getLocalServiceConfigDirectory, getPreloadPath, getRendererIndexPath } from "./paths";
 import { createRendererSecurityPolicy, type RendererSecurityPolicy } from "./security";
 import { createSaveConfigHandler, createTrustedIpcHandler, type IpcHandler } from "./ipc";
 import { runLocalMockTest } from "./mock-test";
 import { createManualRequestLogEntry, extractManualLoginValues, ManualTcpRequestBridge, sendManualRequest } from "../src/core/request/manual-request";
 import { runResponseComparison } from "./response-compare";
-import { getManualRequestConfigValidationError, getMockTestRequestValidationError, getResponseCompareRequestValidationError, isValidManualRequestConfig, isValidMockTestRequest, isValidResponseCompareRequest } from "../src/shared/validation";
+import { getLocalServiceTestRequestValidationError, getManualRequestConfigValidationError, getMockTestRequestValidationError, getResponseCompareRequestValidationError, isValidLocalServiceTestRequest, isValidManualRequestConfig, isValidMockTestRequest, isValidResponseCompareRequest } from "../src/shared/validation";
 import { createElectronUpdateAdapter, createUpdateService, type UpdateService } from "./update-service";
 import { createUpdateLifecycleGate } from "./update-lifecycle";
 import { createMacManualUpdateAdapter, createMacUpdateUrls } from "./mac-manual-update";
@@ -58,6 +58,14 @@ const IPC_CHANNELS = {
   sendRequest: "request:send",
   compareRequests: "request:compare",
   testMock: "mock:test",
+  localServiceStatus: "local-service:status",
+  localServiceReload: "local-service:reload",
+  localServiceStart: "local-service:start",
+  localServiceStop: "local-service:stop",
+  localServiceTest: "local-service:test",
+  localServiceSelectDirectory: "local-service:select-directory",
+  localServiceDisconnect: "local-service:disconnect",
+  localServiceClearLogs: "local-service:clear-logs",
   copyMockRules: "mock:copy",
   listProxyInstances: "proxy-instances:list",
   selectProxyInstance: "proxy-instances:select",
@@ -446,6 +454,48 @@ function registerIpcHandlers(policy: RendererSecurityPolicy): void {
       request: payload,
     });
   });
+  registerIpcHandler(policy, IPC_CHANNELS.localServiceStatus, () => manager.getLocalServiceStatus());
+  registerIpcHandler(policy, IPC_CHANNELS.localServiceReload, async () => {
+    try {
+      return await manager.reloadLocalService();
+    } catch (error) {
+      const localService = manager.getConfig().localService;
+      return {
+        enabled: localService?.enabled === true,
+        routeAddress: localService?.routeAddress ?? "",
+        ...(localService?.routeAddress.trim() ? {} : { routeError: "路由地址未配置" }),
+        h5jy: { configured: false, modulusCount: 0, privateKeyCount: 0, error: error instanceof Error ? error.message : "本地服务器重载失败" },
+        pswCode: { configured: false, error: error instanceof Error ? error.message : "本地服务器重载失败" },
+      };
+    }
+  });
+  registerIpcHandler(policy, IPC_CHANNELS.localServiceStart, () => manager.startLocalService());
+  registerIpcHandler(policy, IPC_CHANNELS.localServiceStop, () => manager.stopLocalService());
+  registerIpcHandler(policy, IPC_CHANNELS.localServiceSelectDirectory, async () => {
+    const defaultPath = await getExistingDirectoryPath(manager.getConfig().localService?.encryptionDirectory);
+    const selected = await dialog.showOpenDialog({
+      ...(defaultPath ? { defaultPath } : {}),
+      properties: ["openDirectory", "createDirectory"],
+      title: "选择本地服务器加密目录",
+    });
+    if (selected.canceled || selected.filePaths[0] === undefined) return { ok: false, canceled: true };
+    return { ok: true, path: selected.filePaths[0] };
+  });
+  registerIpcHandler(policy, IPC_CHANNELS.localServiceDisconnect, (_event, id) => {
+    if (typeof id !== "string" || id.length === 0) throw new Error("连接参数无效");
+    return manager.disconnectLocalServiceConnection(id);
+  });
+  registerIpcHandler(policy, IPC_CHANNELS.localServiceClearLogs, () => manager.clearLocalServiceLogs());
+  registerIpcHandler(policy, IPC_CHANNELS.localServiceTest, async (_event, payload) => {
+    if (!isValidLocalServiceTestRequest(payload)) {
+      return { ok: false, error: `本地服务器测试参数无效：${getLocalServiceTestRequestValidationError(payload) ?? "unknown field"}` };
+    }
+    try {
+      return await manager.testLocalService(payload);
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : "本地服务器测试失败" };
+    }
+  });
   registerIpcHandler(policy, IPC_CHANNELS.copyMockRules, async (_event, sourceInstanceId, targetInstanceIds) => {
     if (typeof sourceInstanceId !== "string" || sourceInstanceId.length === 0) return { ok: false, error: "源环境参数无效" };
     if (!Array.isArray(targetInstanceIds) || targetInstanceIds.length === 0) return { ok: false, error: "请选择目标环境" };
@@ -552,8 +602,12 @@ async function loadService(): Promise<void> {
     workspace,
     workspaceStore,
     defaultCacheRoot: path.join(app.getPath("userData"), "cache"),
+    localServiceConfigDirectory: getLocalServiceConfigDirectory(__dirname, app.isPackaged, process.resourcesPath),
   });
   manualTcpBridge = new ManualTcpRequestBridge(manager.getTztCodec());
+  if (manager.getConfig().localService?.enabled === true) {
+    await manager.startLocalService().catch(() => undefined);
+  }
 }
 
 function getCurrentUpdateState(): UpdateState {
