@@ -1,15 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { crc32 } from "node:zlib";
 import type { LocalServerConnection, LocalServerLanAddress, LocalServerLogEntry, LocalServerStatus, LogEntry } from "../../shared/contracts";
 import { HttpProxy, type TcpBridgeLike } from "../http/http-proxy";
 import { TcpBridgePool } from "../tcp/tcp-bridge";
 import { createTztCodec, type TztCodec } from "../tcp/tzt-codec";
 import type { LocalService } from "./local-service";
 import { parseLocalServiceRouteAddress } from "./route-address";
-import { decodeTztBody, findTztValue, type TztBodyFields } from "./tzt-payload";
+import { decodeTztBody, encodeB707ResponseFields, encodeTztBodyWithMetadata, findTztValue, type TztBodyFields } from "./tzt-payload";
 
 export const DEFAULT_LOCAL_SERVER_PORT = 7778;
 export const DEFAULT_LOCAL_SERVER_TIMEOUT_MS = 1_800_000;
@@ -23,6 +24,8 @@ const TZT_MIN_PAYLOAD_SIZE = 11;
 const TZT_MAX_FRAME_SIZE = 64 * 1024 * 1024;
 const TZT_CONTROL_ACTION = "46";
 const TZT_RESOURCE_DOWNLOAD_ACTION = "255";
+const TZT_RESOURCE_DOWNLOAD_ERROR = "-202007";
+const TZT_MAX_LOCAL_RESOURCE_BYTES = 32 * 1024 * 1024;
 
 type ClosableTcpBridge = TcpBridgeLike & { close?: () => Promise<void> };
 
@@ -64,6 +67,21 @@ interface ParsedTztHeader {
   data?: string;
   reqNo?: string;
   bodyOffset?: number;
+}
+
+/** B707 帧头固定为 Action(u16) + Type(u8) + reserved(u16) + DataLength(u32)。 */
+interface ParsedB707Header {
+  action?: string;
+  type?: number;
+  dataLength?: number;
+  data?: Buffer;
+  bodyOffset?: number;
+}
+
+/** 从 .d 文件拆出的实际资源内容及 Win 版应答使用的 Volume。 */
+interface LocalResourcePayload {
+  payload: Buffer;
+  volume: number;
 }
 
 const HTTP_METHODS = new Set(["GET", "POST", "HEAD", "PUT", "DELETE", "OPTIONS", "PATCH", "CONNECT", "TRACE"]);
@@ -110,6 +128,121 @@ function parseJsonText(value: string | undefined): unknown {
   } catch {
     return value;
   }
+}
+
+/**
+ * 将 Win 版 Action=255 的 filename 安全映射到资源根。
+ * 兼容 /vue/...、download/...、download\\... 以及资源根下的相对路径。
+ */
+async function resolveLocalResourceFile(projectPath: string, filename: string): Promise<string | undefined> {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(filename);
+  } catch {
+    return undefined;
+  }
+  if (decoded.includes("\0")) return undefined;
+  let relative = decoded.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (/^download\//i.test(relative)) relative = relative.slice("download/".length);
+  if (relative === "" || relative.split("/").some((segment) => segment === "" || segment === "." || segment === "..")) return undefined;
+
+  for (const rootName of ["DownLoad", "download"]) {
+    let root: string;
+    try {
+      root = await realpath(path.join(projectPath, rootName));
+    } catch {
+      continue;
+    }
+    try {
+      const candidate = await realpath(path.join(root, relative));
+      if (candidate !== root && !candidate.startsWith(`${root}${path.sep}`)) continue;
+      return candidate;
+    } catch {
+      // Try the next resource-root spelling.
+    }
+  }
+  return undefined;
+}
+
+/**
+ * .d 文件本身已经是完整下载资源（末尾可能带 CRC32）。
+ * Win 版会原样返回整个文件，并把整个文件的 CRC32 作为 Volume。
+ */
+function packLocalResource(fileBytes: Buffer): LocalResourcePayload {
+  const volume = crc32(fileBytes) >>> 0;
+  return { payload: fileBytes, volume };
+}
+
+/** 找到所选加密目录下的资源根，兼容 Win 版的 DownLoad 与 download 拼写。 */
+async function findLocalResourceRoot(projectPath: string): Promise<string | undefined> {
+  for (const rootName of ["DownLoad", "download"]) {
+    const candidate = path.join(projectPath, rootName);
+    const details = await stat(candidate).catch(() => undefined);
+    if (details?.isDirectory() === true) return candidate;
+  }
+  return undefined;
+}
+
+/** 依次尝试请求中的文件名/URL 路径，返回完整的 .d 资源。 */
+async function loadLocalResource(projectPath: string, candidates: string[]): Promise<LocalResourcePayload | undefined> {
+  for (const candidate of candidates) {
+    if (candidate === "") continue;
+    const resolved = await resolveLocalResourceFile(projectPath, candidate);
+    if (resolved === undefined) continue;
+    try {
+      const details = await stat(resolved);
+      if (!details.isFile() || details.size > TZT_MAX_LOCAL_RESOURCE_BYTES) continue;
+      return packLocalResource(await readFile(resolved));
+    } catch {
+      // Continue with the next filename candidate.
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 按手机端 DD07/E007 帧格式生成 Action=255 的本地资源应答。
+ * 成功应答使用 Win 的 6 字节扩展头：前 2 字节为 0，后 4 字节为压缩前 K/V 长度。
+ */
+function buildMobileTztResponse(
+  frame: TztFrame,
+  parsed: ParsedTztHeader,
+  body: Buffer,
+  metadata: Buffer,
+): Buffer | undefined {
+  if (frame.magic === "B707" || parsed.dataLength === undefined || parsed.type === undefined) return undefined;
+  const metadataOffset = 12 + parsed.dataLength;
+  if (metadataOffset + 6 > frame.bytes.length || metadata.length !== 6) return undefined;
+  const payloadBytes = 6 + parsed.dataLength + 6 + body.length;
+  if (payloadBytes > 0xffffffff) return undefined;
+  const response = Buffer.alloc(TZT_HEADER_SIZE + payloadBytes);
+  response.writeUInt16LE(frame.magic === "E007" ? 0x07e0 : 0x07dd, 0);
+  response.writeUInt32LE(payloadBytes, 2);
+  response.writeUInt16LE(Number(TZT_RESOURCE_DOWNLOAD_ACTION), 6);
+  response.writeUInt16LE(parsed.type, 8);
+  response.writeUInt16LE(parsed.dataLength, 10);
+  frame.bytes.copy(response, 12, 12, metadataOffset);
+  metadata.copy(response, metadataOffset);
+  body.copy(response, metadataOffset + 6);
+  return response;
+}
+
+/** 按 Win 版 B707 格式生成 Type=1 应答：Action + Data 原样回写 + 加密 K/V。 */
+function buildB707Response(frame: TztFrame, parsed: ParsedB707Header, body: Buffer): Buffer | undefined {
+  if (frame.magic !== "B707" || parsed.data === undefined || parsed.dataLength === undefined) return undefined;
+  const payloadBytes = 2 + 1 + 2 + 4 + parsed.data.length + 1 + body.length;
+  if (payloadBytes > 0xffffffff) return undefined;
+  const response = Buffer.alloc(TZT_HEADER_SIZE + payloadBytes);
+  response.writeUInt16LE(0x07b7, 0);
+  response.writeUInt32LE(payloadBytes, 2);
+  response.writeUInt16LE(Number(TZT_RESOURCE_DOWNLOAD_ACTION), 6);
+  response.writeUInt8(1, 8);
+  response.writeUInt16LE(0, 9);
+  response.writeUInt32LE(parsed.data.length, 11);
+  parsed.data.copy(response, 15);
+  response[15 + parsed.data.length] = 0;
+  body.copy(response, 16 + parsed.data.length);
+  return response;
 }
 
 function actionFromParams(value: string | undefined): string | undefined {
@@ -200,6 +333,19 @@ function parseMobileTztHeader(bytes: Buffer, magic: TztMagic): ParsedTztHeader |
     ...(reqNo === undefined || !/^\d+$/.test(reqNo) ? {} : { reqNo }),
     ...(metadataEnd > bytes.length ? {} : { bodyOffset: metadataEnd }),
   };
+}
+
+/** 解析 B707 帧头；Data 原样保留，供应答回写。 */
+function parseB707Header(bytes: Buffer): ParsedB707Header | undefined {
+  if (bytes.length < 15) return undefined;
+  const action = bytes.readUInt16LE(6).toString();
+  const type = bytes[8];
+  const dataLength = bytes.readUInt32LE(11);
+  if (dataLength > bytes.length - 15) return { action, type, dataLength };
+  const data = Buffer.from(bytes.subarray(15, 15 + dataLength));
+  let bodyOffset = 15 + dataLength;
+  if (bytes[bodyOffset] === 0) bodyOffset += 1;
+  return { action, type, dataLength, data, ...(bodyOffset <= bytes.length ? { bodyOffset } : {}) };
 }
 
 /** 按 TZT 帧头长度切分 TCP 流，只在完整帧到达后交给日志记录。 */
@@ -416,9 +562,8 @@ export class LocalServer {
       if (projectDetails === undefined || !projectDetails.isDirectory()) {
         return await this.fail(`加密目录不存在或不是目录：${projectPath}`);
       }
-      const downloadDetails = await stat(path.join(projectPath, "DownLoad")).catch(() => undefined);
       const warnings: string[] = [];
-      if (downloadDetails === undefined || !downloadDetails.isDirectory()) warnings.push("未找到 DownLoad 资源目录，静态文件请求会返回 404");
+      if (await findLocalResourceRoot(projectPath) === undefined) warnings.push("未找到 DownLoad 资源目录，页面资源下载会返回 -202007");
       if (!localStatus.h5jy.configured) warnings.push(localStatus.h5jy.error ?? "H5JY 未就绪");
       if (!localStatus.pswCode.configured) warnings.push(localStatus.pswCode.error ?? "PSWCode 未就绪");
 
@@ -656,12 +801,13 @@ export class LocalServer {
     let responseSplitter: TztFrameSplitter | undefined;
     if (protocol === "tcp") {
       const splitter = new TztFrameSplitter(
-        (frame) => { void this.appendTztRequestLog(connection, client, frame); },
+        (frame) => this.handleTztClientFrame(connection, client, upstream, frame),
         (frame) => this.appendIncompleteTztRequestLog(connection, client, frame),
       );
       splitter.push(initial);
       client.on("data", (chunk: Buffer) => splitter.push(chunk));
       client.once("close", () => splitter.flush());
+      client.resume();
       responseSplitter = new TztFrameSplitter(
         (frame) => { void this.appendTztResponse(connection, frame); },
         () => undefined,
@@ -674,8 +820,10 @@ export class LocalServer {
     upstream.once("connect", () => {
       connected = true;
       this.appendConnectionLog(connection, "debug", `上游连接已建立 ${host}:${port}`);
-      upstream.write(initial);
-      client.pipe(upstream);
+      if (protocol === "http") {
+        upstream.write(initial);
+        client.pipe(upstream);
+      }
       upstream.pipe(client);
     });
     upstream.once("error", (error) => {
@@ -695,6 +843,120 @@ export class LocalServer {
       this.sockets.delete(client);
       upstream.destroy();
     });
+  }
+
+  /** Action=255 由本地资源目录应答，其它 TZT 帧继续转发到远端。 */
+  private handleTztClientFrame(
+    connection: MutableLocalServerConnection,
+    client: net.Socket,
+    upstream: net.Socket,
+    frame: TztFrame,
+  ): void {
+    if (frame.magic === "B707") {
+      const parsed = parseB707Header(frame.bytes);
+      if (parsed?.action === TZT_RESOURCE_DOWNLOAD_ACTION) {
+        void this.respondToLocalB707Download(client, frame, parsed);
+        return;
+      }
+    }
+    void this.appendTztRequestLog(connection, client, frame);
+    if (frame.magic !== "B707") {
+      const parsed = parseMobileTztHeader(frame.bytes, frame.magic);
+      if (parsed?.action === TZT_RESOURCE_DOWNLOAD_ACTION) {
+        void this.respondToLocalMobileDownload(client, frame, parsed);
+        return;
+      }
+    }
+    upstream.write(frame.bytes);
+  }
+
+  /** 读取本地 .d 文件并按 Win 版 DD07/E007 格式返回 BinData；文件不存在时返回 -202007。 */
+  private async respondToLocalMobileDownload(client: net.Socket, frame: TztFrame, parsed: ParsedTztHeader): Promise<void> {
+    const bodyFields = parsed.bodyOffset === undefined
+      ? undefined
+      : decodeTztBody(frame.bytes.subarray(parsed.bodyOffset), "request");
+    const values = bodyFields?.values ?? {};
+    const filename = findTztValue(values, ["filename", "FileName", "file", "filepath", "path"]);
+    const urlpath = findTztValue(values, ["urlpath", "UrlPath", "url"]);
+    // 手机请求通常没有 Reqno，只有完整 ReqTag；Win 会把这个完整 ReqTag 原样写回 Reqno。
+    const reqNo = bodyFields?.rawReqNo ?? parsed.data ?? bodyFields?.reqNo ?? parsed.reqNo;
+    const iPhoneKey = findTztValue(values, ["IphoneKey", "iPhoneKey"]);
+    const candidates = [filename, filename === undefined ? undefined : `${filename}.d`, urlpath, urlpath === undefined ? undefined : `${urlpath}.d`]
+      .filter((value): value is string => value !== undefined);
+    const resource = this.projectPath === undefined ? undefined : await loadLocalResource(this.projectPath, candidates);
+    const displayedFilename = (filename ?? urlpath ?? "").replace(/^\/+/, "").replace(/\//g, "\\");
+
+    let responseValues: Record<string, string>;
+    if (resource !== undefined) {
+      responseValues = {
+        Action: TZT_RESOURCE_DOWNLOAD_ACTION,
+        ...(reqNo === undefined ? {} : { Reqno: reqNo }),
+        ErrorNo: String(resource.payload.length),
+        BinData: resource.payload.toString("base64"),
+        Volume: String(resource.volume),
+        ...(iPhoneKey === undefined ? {} : { iPhoneKey }),
+      };
+    } else {
+      responseValues = {
+        Action: TZT_RESOURCE_DOWNLOAD_ACTION,
+        ...(reqNo === undefined ? {} : { Reqno: reqNo }),
+        ErrorNo: filename === undefined && urlpath === undefined ? "-202006" : TZT_RESOURCE_DOWNLOAD_ERROR,
+        ErrorMessage: filename === undefined && urlpath === undefined ? "没有指定请求的文件名！" : `服务器不支持该文件的下载！[文件名:${displayedFilename}]`,
+        ...(iPhoneKey === undefined ? {} : { iPhoneKey }),
+      };
+    }
+
+    const encodedBody = encodeTztBodyWithMetadata(responseValues, "response", { compress: resource !== undefined });
+    const response = buildMobileTztResponse(frame, parsed, encodedBody.body, encodedBody.metadata);
+    if (response !== undefined && !client.destroyed) client.write(response);
+  }
+
+  /** B707 Action=255 使用 Win 版 Type=1 加密 K/V 应答，绝不转发到远端。 */
+  private async respondToLocalB707Download(client: net.Socket, frame: TztFrame, parsed: ParsedB707Header): Promise<void> {
+    let decoded: Record<string, string> = {};
+    try {
+      decoded = this.codec === undefined ? {} : normalizeTztParams(await this.codec.decode(frame.bytes));
+    } catch {
+      decoded = {};
+    }
+    const filename = findTztValue(decoded, ["filename", "FileName", "file", "filepath", "path"]);
+    const urlpath = findTztValue(decoded, ["urlpath", "UrlPath", "url"]);
+    const reqNo = findTztValue(decoded, ["Reqno", "ReqNo"]) ?? findTztValue(decoded, ["HandleSerialNo"]);
+    const iPhoneKey = findTztValue(decoded, ["IphoneKey", "iPhoneKey"]);
+    const candidates = [filename, filename === undefined ? undefined : `${filename}.d`, urlpath, urlpath === undefined ? undefined : `${urlpath}.d`]
+      .filter((value): value is string => value !== undefined);
+    const resource = this.projectPath === undefined ? undefined : await loadLocalResource(this.projectPath, candidates);
+    const displayedFilename = (filename ?? urlpath ?? "").replace(/^\/+/, "").replace(/\//g, "\\");
+
+    let responseValues: Record<string, string>;
+    if (resource !== undefined) {
+      responseValues = {
+        Action: TZT_RESOURCE_DOWNLOAD_ACTION,
+        ...(reqNo === undefined ? {} : { Reqno: reqNo }),
+        ErrorNo: String(resource.payload.length),
+        BinData: resource.payload.toString("base64"),
+        Volume: String(resource.volume),
+        ...(iPhoneKey === undefined ? {} : { iPhoneKey }),
+      };
+    } else if (filename === undefined && urlpath === undefined) {
+      responseValues = {
+        Action: TZT_RESOURCE_DOWNLOAD_ACTION,
+        ErrorNo: "-202006",
+        ErrorMessage: "没有指定请求的文件名！",
+        ...(iPhoneKey === undefined ? {} : { iPhoneKey }),
+      };
+    } else {
+      responseValues = {
+        Action: TZT_RESOURCE_DOWNLOAD_ACTION,
+        ...(reqNo === undefined ? {} : { Reqno: reqNo }),
+        ErrorNo: TZT_RESOURCE_DOWNLOAD_ERROR,
+        ErrorMessage: `服务器不支持该文件的下载！[文件名:${displayedFilename}]`,
+        ...(iPhoneKey === undefined ? {} : { iPhoneKey }),
+      };
+    }
+
+    const response = buildB707Response(frame, parsed, encodeB707ResponseFields(responseValues));
+    if (response !== undefined && !client.destroyed) client.write(response);
   }
 
   private connectionSnapshot(connection: MutableLocalServerConnection): LocalServerConnection {

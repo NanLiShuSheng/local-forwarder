@@ -6,9 +6,11 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
+import { crc32 } from "node:zlib";
 import type { TcpBridgeLike } from "../../../src/core/http/http-proxy";
 import { classifyLocalServerLanScope, LocalServer } from "../../../src/core/local-service/local-server";
 import { LocalService } from "../../../src/core/local-service/local-service";
+import { decodeTztBody, encodeTztBody } from "../../../src/core/local-service/tzt-payload";
 import { createTztCodec } from "../../../src/core/tcp/tzt-codec";
 
 const codec = createTztCodec();
@@ -64,57 +66,34 @@ function waitForClose(socket: net.Socket): Promise<void> {
   return new Promise((resolve) => socket.once("close", () => resolve()));
 }
 
-const TZT_BASE_KEY = Buffer.from("30123986980765266589765895232064", "ascii");
-
-function rc4Rotated(key: Buffer, data: Buffer): Buffer {
-  const state = new Uint8Array(256);
-  for (let index = 0; index < 256; index += 1) state[index] = (index + 1) & 0xff;
-  let j = 0;
-  for (let index = 0; index < 256; index += 1) {
-    j = (j + state[index] + key[index % key.length]) & 0xff;
-    [state[index], state[j]] = [state[j], state[index]];
-  }
-  const output = Buffer.alloc(data.length);
-  let i = 0;
-  j = 0;
-  for (let index = 0; index < data.length; index += 1) {
-    i = (i + 1) & 0xff;
-    j = (j + state[i]) & 0xff;
-    [state[i], state[j]] = [state[j], state[i]];
-    output[index] = data[index] ^ state[(state[i] + state[j]) & 0xff];
-  }
-  return output;
+function readTztFrame(socket: net.Socket): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    let buffer = Buffer.alloc(0);
+    const onData = (chunk: Buffer): void => {
+      buffer = Buffer.concat([buffer, chunk]);
+      if (buffer.length < 6) return;
+      const frameLength = 6 + buffer.readUInt32LE(2);
+      if (buffer.length < frameLength) return;
+      socket.off("data", onData);
+      socket.off("error", onError);
+      resolve(buffer.subarray(0, frameLength));
+    };
+    const onError = (error: Error): void => {
+      socket.off("data", onData);
+      reject(error);
+    };
+    socket.on("data", onData);
+    socket.once("error", onError);
+  });
 }
 
-function encodeKeyValues(values: Record<string, string>): Buffer {
-  const chunks: Buffer[] = [];
-  for (const [key, value] of Object.entries(values)) {
-    const keyBytes = Buffer.from(key, "utf8");
-    const valueBytes = Buffer.from(value, "utf8");
-    const keyLength = Buffer.alloc(2);
-    keyLength.writeUInt16LE(keyBytes.length);
-    const valueLength = Buffer.alloc(4);
-    valueLength.writeUInt32LE(valueBytes.length);
-    chunks.push(keyLength, keyBytes, valueLength, valueBytes);
-  }
-  return Buffer.concat(chunks);
-}
-
-function encodeTztBody(values: Record<string, string>, direction: "request" | "response"): Buffer {
-  const random = Buffer.from([0xde, 0xad, 0xbe, 0xef]);
-  const key = Buffer.from(TZT_BASE_KEY);
-  if (direction === "request") {
-    key[1] = random[0];
-    key[2] = random[1];
-    key[4] = random[2];
-    key[7] = random[3];
-  } else {
-    key[0] = random[0];
-    key[2] = random[1];
-    key[3] = random[2];
-    key[6] = random[3];
-  }
-  return Buffer.concat([random, Buffer.from([0, 0, 0]), rc4Rotated(key, encodeKeyValues(values)), Buffer.from([0, 0, 0])]);
+/** 从 DD07/E007 帧中解密 Body，供本地 Action=255 回包断言使用。 */
+function decodeMobileTztFrame(frame: Buffer): Record<string, string> {
+  const dataLength = frame.readUInt16LE(10);
+  const bodyOffset = 18 + dataLength;
+  const fields = decodeTztBody(frame.subarray(bodyOffset), "response");
+  assert.ok(fields !== undefined);
+  return fields.values;
 }
 
 function mobileTztFrame(options: {
@@ -539,15 +518,6 @@ test("local server filters control frames and recognizes E007 request frames", a
   });
   try {
     const control = mobileTztFrame({ action: 46, reqNo: "1" });
-    const fileDownload = mobileTztFrame({
-      action: 255,
-      reqNo: "2",
-      body: encodeTztBody({
-        Action: "255",
-        Reqno: "2",
-        filename: "/download/images/example.png.d",
-      }, "request"),
-    });
     const business = mobileTztFrame({ action: 49001, reqNo: "7", magic: "E007" });
     const fixture = await createFixture(directory);
     await new Promise<void>((resolve, reject) => {
@@ -564,7 +534,7 @@ test("local server filters control frames and recognizes E007 request frames", a
     try {
       const started = await server.start();
       const socket = await connect(started.port);
-      socket.write(Buffer.concat([control, fileDownload, business]));
+      socket.write(Buffer.concat([control, business]));
       const logs = await waitFor(() => {
         const entries = server.status().logs.filter((entry) => entry.kind === "request" && entry.protocol === "tcp");
         return entries.length >= 1 ? entries : undefined;
@@ -576,7 +546,156 @@ test("local server filters control frames and recognizes E007 request frames", a
       assert.equal(json.Action, "49001");
       assert.equal("frame" in json, false);
       assert.equal((json.request as Record<string, unknown>).Reqno, "7");
-      assert.equal(Buffer.concat(received).equals(Buffer.concat([control, fileDownload, business])), true);
+      assert.equal(Buffer.concat(received).equals(Buffer.concat([control, business])), true);
+      socket.destroy();
+    } finally {
+      await server.stop();
+    }
+  } finally {
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("local server serves Action=255 from the selected DownLoad directory", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "local-forwarder-local-server-download-action-"));
+  const received: Buffer[] = [];
+  const upstream = net.createServer((socket) => {
+    socket.on("data", (chunk: Buffer) => received.push(chunk));
+    socket.on("error", () => undefined);
+  });
+  try {
+    const fixture = await createFixture(directory);
+    const resourceDirectory = path.join(fixture.encryptionDirectory, "DownLoad", "images");
+    const resourcePayload = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02, 0x03]);
+    const resourceTrailer = Buffer.alloc(4);
+    resourceTrailer.writeUInt32LE(crc32(resourcePayload) >>> 0);
+    const resourceBytes = Buffer.concat([resourcePayload, resourceTrailer]);
+    const fullReqNo = "4437009312=0=0=0=0=9366.843==/download/images/example.png=9=4";
+    await mkdir(resourceDirectory, { recursive: true });
+    await writeFile(path.join(resourceDirectory, "example.png.d"), resourceBytes);
+    await new Promise<void>((resolve, reject) => {
+      upstream.once("error", reject);
+      upstream.listen(0, "127.0.0.1", () => resolve());
+    });
+    const upstreamAddress = upstream.address();
+    assert.ok(upstreamAddress !== null && typeof upstreamAddress !== "string");
+    const localService = new LocalService(
+      { enabled: true, encryptionDirectory: fixture.encryptionDirectory, routeAddress: `127.0.0.1:${upstreamAddress.port}` },
+      { configDirectory: fixture.configDirectory },
+    );
+    const server = new LocalServer({ localService, bindHost: "127.0.0.1", port: 0 });
+    try {
+      const started = await server.start();
+      const socket = await connect(started.port);
+      const request = mobileTztFrame({
+        action: 255,
+        reqNo: "2",
+        data: fullReqNo,
+        body: encodeTztBody({
+          Action: "255",
+          ReqTag: fullReqNo,
+          filename: "/download/images/example.png.d",
+          IphoneKey: "4910208064",
+        }, "request"),
+      });
+      const responsePromise = readTztFrame(socket);
+      socket.write(request);
+      const response = await responsePromise;
+      const values = decodeMobileTztFrame(response);
+      assert.equal(response.readUInt16LE(6), 255);
+      assert.deepEqual(Object.keys(values), ["Action", "Reqno", "ErrorNo", "BinData", "Volume", "iPhoneKey"]);
+      assert.equal(values.Action, "255");
+      assert.equal(values.Reqno, fullReqNo);
+      assert.equal(values.ErrorNo, String(resourceBytes.length));
+      assert.equal(values.BinData, resourceBytes.toString("base64"));
+      assert.equal(values.Volume, String(crc32(resourceBytes) >>> 0));
+      assert.equal(values.iPhoneKey, "4910208064");
+      const dataLength = request.readUInt16LE(10);
+      const responseMetadata = response.subarray(12 + dataLength, 18 + dataLength);
+      assert.deepEqual(responseMetadata.subarray(0, 2), Buffer.alloc(2));
+      assert.ok(responseMetadata.readUInt32LE(2) > 0);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(received.length, 0);
+      assert.equal(server.status().logs.some((entry) => entry.action === "255"), false);
+
+      const missingRequest = mobileTztFrame({
+        action: 255,
+        reqNo: "3",
+        data: "4437009312=3=0=0=0=0=9366.843==/download/images/missing.png=9=4",
+        body: encodeTztBody({
+          Action: "255",
+          ReqTag: "4437009312=3=0=0=0=0=9366.843==/download/images/missing.png=9=4",
+          filename: "/download/images/missing.png.d",
+        }, "request"),
+      });
+      const missingResponsePromise = readTztFrame(socket);
+      socket.write(missingRequest);
+      const missingResponse = await missingResponsePromise;
+      const missingValues = decodeMobileTztFrame(missingResponse);
+      assert.equal(missingResponse.readUInt16LE(6), 255);
+      assert.equal(missingValues.ErrorNo, "-202007");
+      assert.equal(missingValues.Reqno, "4437009312=3=0=0=0=0=9366.843==/download/images/missing.png=9=4");
+      assert.match(missingValues.ErrorMessage ?? "", /服务器不支持该文件的下载！/);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(received.length, 0);
+      socket.destroy();
+    } finally {
+      await server.stop();
+    }
+  } finally {
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("local server rejects Action=255 when the selected directory has no DownLoad and never falls back upstream", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "local-forwarder-local-server-empty-download-"));
+  const received: Buffer[] = [];
+  const upstream = net.createServer((socket) => {
+    socket.on("data", (chunk: Buffer) => received.push(chunk));
+    socket.on("error", () => undefined);
+  });
+  try {
+    const fixture = await createFixture(directory);
+    const emptyDirectory = path.join(directory, "empty-selection");
+    await mkdir(emptyDirectory);
+    await new Promise<void>((resolve, reject) => {
+      upstream.once("error", reject);
+      upstream.listen(0, "127.0.0.1", () => resolve());
+    });
+    const upstreamAddress = upstream.address();
+    assert.ok(upstreamAddress !== null && typeof upstreamAddress !== "string");
+    const localService = new LocalService(
+      { enabled: true, encryptionDirectory: emptyDirectory, routeAddress: `127.0.0.1:${upstreamAddress.port}` },
+      { configDirectory: fixture.configDirectory },
+    );
+    const server = new LocalServer({ localService, bindHost: "127.0.0.1", port: 0 });
+    try {
+      const started = await server.start();
+      assert.equal(started.state, "running");
+      assert.match(started.warning ?? "", /DownLoad/);
+      const socket = await connect(started.port);
+      const request = mobileTztFrame({
+        action: 255,
+        reqNo: "9",
+        body: encodeTztBody({
+          Action: "255",
+          Reqno: "9",
+          filename: "/download/newzt/js/zt_index.js.d",
+        }, "request"),
+      });
+      const responsePromise = readTztFrame(socket);
+      socket.write(request);
+      const values = decodeMobileTztFrame(await responsePromise);
+      assert.equal(values.Action, "255");
+      assert.equal(values.Reqno, "9");
+      assert.equal(values.ErrorNo, "-202007");
+      assert.match(values.ErrorMessage ?? "", /服务器不支持该文件的下载！/);
+      assert.equal(values.BinData, undefined);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(Buffer.concat(received).length, 0);
+      assert.equal(server.status().logs.some((entry) => entry.action === "255"), false);
       socket.destroy();
     } finally {
       await server.stop();
@@ -630,16 +749,89 @@ test("local server keeps B707 codec decoding compatibility", async () => {
   }
 });
 
+test("local server serves B707 Action=255 with Win file payload and encrypted response", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "local-forwarder-local-server-b707-download-"));
+  const received: Buffer[] = [];
+  const upstream = net.createServer((socket) => {
+    socket.on("data", (chunk: Buffer) => received.push(chunk));
+    socket.on("error", () => undefined);
+  });
+  try {
+    const fixture = await createFixture(directory);
+    const resourceDirectory = path.join(fixture.encryptionDirectory, "DownLoad", "vue", "UI4.0", "shouYe", "img");
+    const payload = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x11, 0x22, 0x33]);
+    const trailer = Buffer.alloc(4);
+    trailer.writeUInt32LE(crc32(payload) >>> 0);
+    const stored = Buffer.concat([payload, trailer]);
+    await mkdir(resourceDirectory, { recursive: true });
+    await writeFile(path.join(resourceDirectory, "banner.png.d"), stored);
+    await new Promise<void>((resolve, reject) => {
+      upstream.once("error", reject);
+      upstream.listen(0, "127.0.0.1", () => resolve());
+    });
+    const upstreamAddress = upstream.address();
+    assert.ok(upstreamAddress !== null && typeof upstreamAddress !== "string");
+    const localService = new LocalService(
+      { enabled: true, encryptionDirectory: fixture.encryptionDirectory, routeAddress: `127.0.0.1:${upstreamAddress.port}` },
+      { configDirectory: fixture.configDirectory },
+    );
+    const server = new LocalServer({ localService, bindHost: "127.0.0.1", port: 0 });
+    try {
+      const started = await server.start();
+      const socket = await connect(started.port);
+      const request = Buffer.from(await codec.encode({
+        Action: "255",
+        Reqno: "21",
+        filename: String.raw`download\vue\UI4.0\shouYe\img\banner.png.d`,
+        urlpath: "/vue/UI4.0/shouYe/img/banner.png",
+      }, 21));
+      const responsePromise = readTztFrame(socket);
+      socket.write(request);
+      const response = await responsePromise;
+      assert.equal(response.subarray(0, 2).toString("hex"), "b707");
+      assert.equal(response.readUInt16LE(6), 255);
+      assert.equal(response.readUInt8(8), 1);
+      const dataLength = request.readUInt32LE(11);
+      assert.deepEqual(response.subarray(15, 15 + dataLength), request.subarray(15, 15 + dataLength));
+      const fields = await codec.decode(response);
+      assert.equal(fields.ErrorNo, String(stored.length));
+      assert.equal(fields.BinData, stored.toString("base64"));
+      assert.equal(fields.Volume, String(crc32(stored) >>> 0));
+      assert.equal(fields.Action, "255");
+      assert.equal(fields.HandleSerialNo, "21");
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(received.length, 0);
+      assert.equal(server.status().logs.some((entry) => entry.action === "255"), false);
+
+      const missingRequest = Buffer.from(await codec.encode({
+        Action: "255",
+        Reqno: "22",
+        filename: "/vue/UI4.0/shouYe/img/missing.png.d",
+      }, 22));
+      const missingResponsePromise = readTztFrame(socket);
+      socket.write(missingRequest);
+      const missing = await codec.decode(await missingResponsePromise);
+      assert.equal(missing.ErrorNo, "-202007");
+      assert.match(String(missing.ErrorMessage), /服务器不支持该文件的下载！/);
+      assert.equal(missing.Reqno, "22");
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(received.length, 0);
+      socket.destroy();
+    } finally {
+      await server.stop();
+    }
+  } finally {
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("local server marks an unfinished TZT frame without dumping binary data", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "local-forwarder-local-server-tzt-incomplete-"));
   const received: Buffer[] = [];
   const packet = mobileTztFrame({ action: 49001, reqNo: "7" }).subarray(0, 20);
-  const reply = mobileTztFrame({ action: 49001, reqNo: "7" }).subarray(0, 20);
   const upstream = net.createServer((socket) => {
-    socket.on("data", (chunk: Buffer) => {
-      received.push(chunk);
-      socket.write(reply);
-    });
+    socket.on("data", (chunk: Buffer) => received.push(chunk));
     socket.on("error", () => undefined);
   });
   try {
@@ -657,16 +849,12 @@ test("local server marks an unfinished TZT frame without dumping binary data", a
     const server = new LocalServer({ localService, bindHost: "127.0.0.1", port: 0 });
     try {
       const started = await server.start();
-      await new Promise<void>((resolve, reject) => {
-        const socket = net.connect(started.port, "127.0.0.1", () => socket.write(packet));
-        socket.once("data", () => {
-          socket.destroy();
-          resolve();
-        });
-        socket.once("error", reject);
-      });
-      assert.equal(Buffer.concat(received).equals(packet), true);
+      const socket = await connect(started.port);
+      socket.write(packet);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      socket.destroy();
       const log = await waitFor(() => server.status().logs.find((entry) => entry.kind === "request" && entry.protocol === "tcp"), 5_000);
+      assert.equal(Buffer.concat(received).length, 0);
       const json = JSON.parse(log.json ?? "{}") as Record<string, unknown>;
       assert.match(log.message, /TZT 请求 · Action=49001 · 帧不完整/);
       assert.equal(json.incomplete, true);

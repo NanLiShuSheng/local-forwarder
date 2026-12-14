@@ -1,11 +1,42 @@
-import { inflateSync } from "node:zlib";
+import { randomBytes } from "node:crypto";
+import { crc32, deflateSync, inflateSync } from "node:zlib";
 
 /** TZT 业务 Body 的固定基础密钥；真实随机字节会覆盖其中四个位置。 */
 const TZT_BASE_KEY = Buffer.from("30123986980765266589765895232064", "ascii");
+/** Win 版 B707 Type=1 应答的 K/V 固定密钥；与请求明文 K/V 不同。 */
+const TZT_B707_RESPONSE_KEY = Buffer.from("25DCFFA558340DE56F6B9C6A0342DD76", "ascii");
 const TZT_BODY_OVERHEAD = 10;
 const TZT_MAX_BODY_BYTES = 16 * 1024 * 1024;
 const TZT_MAX_INFLATED_BYTES = 32 * 1024 * 1024;
 const TZT_MAX_KEY_BYTES = 1024;
+const TZT_B707_MAX_KEY_BYTES = 255;
+
+/** 将一个字节的高、低半字节互换；Win 版 Body 校验头使用该变换。 */
+function swapNibbles(value: number): number {
+  return ((value << 4) | (value >>> 4)) & 0xff;
+}
+
+/**
+ * 生成 Win 版 Body 的 3 字节校验头和 3 字节校验尾。
+ * 校验值是 RC4 密文的 CRC32，头部和尾部分别使用固定异或与半字节交换。
+ */
+function buildBodyChecksum(ciphertext: Buffer): { header: Buffer; trailer: Buffer } {
+  const checksum = crc32(ciphertext) >>> 0;
+  const byte1 = (checksum >>> 8) & 0xff;
+  const byte2 = (checksum >>> 16) & 0xff;
+  return {
+    header: Buffer.from([
+      (checksum & 0xff) ^ 0x5f,
+      swapNibbles(byte1),
+      swapNibbles(byte2),
+    ]),
+    trailer: Buffer.from([
+      byte1 ^ 0x74,
+      byte2 ^ 0x7a,
+      ((checksum >>> 24) & 0xff) ^ 0x74,
+    ]),
+  };
+}
 
 export type TztBodyDirection = "request" | "response";
 
@@ -13,9 +44,25 @@ export type TztBodyDirection = "request" | "response";
 export interface TztBodyFields {
   values: Record<string, string>;
   action?: string;
+  /** 协议中的原始 Reqno；应答必须原样回传，不能取其中的短序号。 */
+  rawReqNo?: string;
   reqNo?: string;
   errorNo?: string;
   errorMessage?: string;
+}
+
+/** DD07/E007 Body 编码结果；metadata 对应 Data 后的 6 字节扩展头。 */
+export interface EncodedTztBody {
+  body: Buffer;
+  metadata: Buffer;
+  /** 压缩前 K/V 明文的长度，写入 metadata offset 2。 */
+  plaintextLength: number;
+  compressed: boolean;
+}
+
+/** 控制 DD07/E007 Body 是否先做 zlib 压缩。 */
+export interface TztBodyEncodeOptions {
+  compress?: boolean;
 }
 
 /** 不区分大小写读取协议字段，兼容不同客户端的大小写写法。 */
@@ -117,6 +164,42 @@ function parseKeyValues(bytes: Buffer): Record<string, string> | undefined {
   return values;
 }
 
+/** 编码 TZT Body 的 K/V 段，与 decodeTztBody 的解析格式保持一致。 */
+function encodeKeyValues(values: Record<string, string>): Buffer {
+  const chunks: Buffer[] = [];
+  for (const [key, value] of Object.entries(values)) {
+    const keyBytes = Buffer.from(key, "utf8");
+    const valueBytes = Buffer.from(value, "utf8");
+    if (keyBytes.length === 0 || keyBytes.length > 0xffff || valueBytes.length > 0xffffffff) {
+      throw new Error("TZT body field is too large");
+    }
+    const keyLength = Buffer.alloc(2);
+    keyLength.writeUInt16LE(keyBytes.length);
+    const valueLength = Buffer.alloc(4);
+    valueLength.writeUInt32LE(valueBytes.length);
+    chunks.push(keyLength, keyBytes, valueLength, valueBytes);
+  }
+  return Buffer.concat(chunks);
+}
+
+/** B707 的 K/V 键长度是 u8，不能复用 DD07/E007 的 u16 编码。 */
+function encodeB707KeyValues(values: Record<string, string>): Buffer {
+  const chunks: Buffer[] = [];
+  for (const [key, value] of Object.entries(values)) {
+    const keyBytes = Buffer.from(key, "utf8");
+    const valueBytes = Buffer.from(value, "utf8");
+    if (keyBytes.length === 0 || keyBytes.length > TZT_B707_MAX_KEY_BYTES || valueBytes.length > 0xffffffff) {
+      throw new Error("TZT B707 body field is too large");
+    }
+    const keyLength = Buffer.alloc(1);
+    keyLength.writeUInt8(keyBytes.length);
+    const valueLength = Buffer.alloc(4);
+    valueLength.writeUInt32LE(valueBytes.length);
+    chunks.push(keyLength, keyBytes, valueLength, valueBytes);
+  }
+  return Buffer.concat(chunks);
+}
+
 /** 从 ReqTag 的第二个等号分段读取请求序号，例如 a=6=2=... -> 6。 */
 function reqNoFromReqTag(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
@@ -144,14 +227,64 @@ export function decodeTztBody(body: Buffer, direction: TztBodyDirection): TztBod
   const values = parseKeyValues(plaintext);
   if (values === undefined) return undefined;
   const action = findTztValue(values, ["Action"]);
-  const reqNo = normalizeReqNo(findTztValue(values, ["Reqno", "ReqNo"])) ?? reqNoFromReqTag(findTztValue(values, ["ReqTag"]));
+  const rawReqNo = findTztValue(values, ["Reqno", "ReqNo"]);
+  const reqNo = normalizeReqNo(rawReqNo) ?? reqNoFromReqTag(findTztValue(values, ["ReqTag"]));
   const errorNo = findTztValue(values, ["ErrorNo"]);
   const errorMessage = findTztValue(values, ["ErrorMessage", "ErrorMsg"]);
   return {
     values,
     ...(action === undefined ? {} : { action }),
+    ...(rawReqNo === undefined ? {} : { rawReqNo }),
     ...(reqNo === undefined ? {} : { reqNo }),
     ...(errorNo === undefined ? {} : { errorNo }),
     ...(errorMessage === undefined ? {} : { errorMessage }),
   };
+}
+
+/**
+ * 编码一帧 DD07/E007 的业务 Body。
+ * Win 版结构：4 字节随机键 + 3 字节校验头 + RC4 密文 + 3 字节校验尾。
+ */
+export function encodeTztBodyWithMetadata(
+  values: Record<string, string>,
+  direction: TztBodyDirection,
+  options: TztBodyEncodeOptions = {},
+): EncodedTztBody {
+  // Win 版使用 rand()%255+1 生成四个随机字节，随机值范围是 1..255。
+  const random = Buffer.from(Array.from(randomBytes(4), (byte) => (byte % 255) + 1));
+  const plaintext = encodeKeyValues(values);
+  const compressed = options.compress === true;
+  const payload = compressed ? deflateSync(plaintext) : plaintext;
+  const metadata = Buffer.alloc(6);
+  if (compressed) metadata.writeUInt32LE(plaintext.length, 2);
+  const ciphertext = rc4Rotated(buildBodyKey(random, direction), payload);
+  const checksum = buildBodyChecksum(ciphertext);
+  return {
+    body: Buffer.concat([
+      random,
+      checksum.header,
+      ciphertext,
+      checksum.trailer,
+    ]),
+    metadata,
+    plaintextLength: plaintext.length,
+    compressed,
+  };
+}
+
+/** 兼容既有调用方，只返回 DD07/E007 Body 字节。 */
+export function encodeTztBody(
+  values: Record<string, string>,
+  direction: TztBodyDirection,
+  options: TztBodyEncodeOptions = {},
+): Buffer {
+  return encodeTztBodyWithMetadata(values, direction, options).body;
+}
+
+/**
+ * 编码 Win 版 B707 Type=1 应答的加密 K/V 段。
+ * 真实服务器对 K/V 使用固定密钥的变体 RC4，帧头、Data 和字段顺序由调用方组装。
+ */
+export function encodeB707ResponseFields(values: Record<string, string>): Buffer {
+  return rc4Rotated(TZT_B707_RESPONSE_KEY, encodeB707KeyValues(values));
 }
