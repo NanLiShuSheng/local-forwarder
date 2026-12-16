@@ -250,9 +250,10 @@ export interface WorkspaceDockProps {
   onClear: () => void;
   onClose: () => void;
   onFillJson: (text: string) => void;
+  onInspect?: (entry: LogEntry, entries: readonly LogEntry[]) => void;
 }
 
-export function WorkspaceDock({ logs, selected, tab, onTabChange, onSelectLog, onClear, onClose, onFillJson }: WorkspaceDockProps) {
+export function WorkspaceDock({ logs, selected, tab, onTabChange, onSelectLog, onClear, onClose, onFillJson, onInspect }: WorkspaceDockProps) {
   const recent = useMemo(() => logs.slice(-200).reverse(), [logs]);
   const cacheLogs = useMemo(() => recent.filter(isCacheLog), [recent]);
   const requestLogs = useMemo(() => recent.filter((entry) => entry.requestPath !== undefined || entry.requestParams !== undefined || entry.responseData !== undefined), [recent]);
@@ -280,7 +281,7 @@ export function WorkspaceDock({ logs, selected, tab, onTabChange, onSelectLog, o
           {rows.slice(0, 50).map((entry, index) => <button className={`lf-dock-log-row ${entry === selectedInView ? "selected" : ""}`} type="button" key={`${entry.timestamp}-${index}`} onClick={() => onSelectLog(entry)}><time>{logTime(entry.timestamp)}</time><span className={`lf-log-level ${entry.level}`}>{logLevelLabels[entry.level]}</span><span className="lf-log-message"><LogRowLabel message={entry.message} requestParams={entry.requestParams} /></span></button>)}
         </div>
         <div className="lf-dock-request">
-          <div className="lf-dock-request-head"><strong><LogRowLabel message={selectedInView.message} requestParams={selectedInView.requestParams} /></strong>{selectedInView.statusCode !== undefined && <span className="lf-status-badge success">{selectedInView.statusCode}</span>}{selectedInView.durationMs !== undefined && <span className="lf-faint">{selectedInView.durationMs} ms</span>}</div>
+          <div className="lf-dock-request-head"><strong><LogRowLabel message={selectedInView.message} requestParams={selectedInView.requestParams} /></strong><div className="lf-dock-request-meta">{selectedInView.statusCode !== undefined && <span className="lf-status-badge success">{selectedInView.statusCode}</span>}{selectedInView.durationMs !== undefined && <span className="lf-faint">{selectedInView.durationMs} ms</span>}{onInspect !== undefined && <button type="button" className="lf-text-button lf-dock-detail-button" onClick={() => onInspect(selectedInView, rows)}>查看详情</button>}</div></div>
           <div className="lf-dock-request-columns">
             <div><span>请求参数</span><pre>{selectedInView.requestParams ?? "无"}</pre></div>
             <div><div className="lf-dock-request-label"><span>应答数据</span>{typeof selectedInView.responseData === "string" && selectedInView.responseData.length > 0 && <button className="lf-text-button lf-dock-json-button" type="button" onClick={() => onFillJson(selectedInView.responseData!)}>JSON 可视化</button>}</div><pre>{selectedInView.responseData ?? "无"}</pre></div>

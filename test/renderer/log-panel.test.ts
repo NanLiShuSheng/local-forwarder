@@ -169,10 +169,12 @@ test("workspace dock fills the available console height while keeping its panes 
 test("opening request debugging does not auto-open the console", async () => {
   const appSource = await readFile("src/renderer/App.tsx", "utf8");
   const navigateBody = appSource.match(/const navigate = useCallback\(\(nextRoute: WorkspaceRoute\) => \{([\s\S]*?)\n  \}, \[\]\);/)?.[1] ?? "";
+  const inspectBody = appSource.match(/const inspectLog = \(entry: LogEntry, entries\?: readonly LogEntry\[\]\) => \{([\s\S]*?)\n  \};/)?.[1] ?? "";
 
   assert.match(navigateBody, /setRoute\(nextRoute\);/);
   assert.doesNotMatch(navigateBody, /setDockOpen/);
-  assert.match(appSource, /const inspectLog = \(entry: LogEntry\) => \{[\s\S]*?setDockOpen\(true\);/);
+  assert.match(inspectBody, /setActivityDetailEntry\(entry\);/);
+  assert.doesNotMatch(inspectBody, /setDockOpen|setSelectedLog|setDockTab/);
 });
 
 test("log panel marks the selected log row with an accessible selected state", async () => {
@@ -449,15 +451,18 @@ test("server-rendered log panel shows the JSON fill button for a non-empty respo
   assert.match(responseHeading, /回填到 JSON 可视化/);
 });
 
-test("App keeps the selected log while navigating to JSON preview", async () => {
+test("App opens activity details without reusing the console selection", async () => {
   const [appSource, chromeSource] = await Promise.all([
     readFile("src/renderer/App.tsx", "utf8"),
     readFile("src/renderer/components/WorkspaceChrome.tsx", "utf8"),
   ]);
+  const inspectBody = appSource.match(/const inspectLog = \(entry: LogEntry, entries\?: readonly LogEntry\[\]\) => \{([\s\S]*?)\n  \};/)?.[1] ?? "";
 
   assert.match(appSource, /const \[selectedLog, setSelectedLog\] = useState<LogEntry>\(\);/);
+  assert.match(appSource, /const \[activityDetailEntry, setActivityDetailEntry\] = useState<LogEntry>\(\);/);
   assert.match(appSource, /<WorkspaceDock logs=\{logs\} selected=\{selectedLog\} tab=\{dockTab\} onTabChange=\{setDockTab\} onSelectLog=\{setSelectedLog\}/);
-  assert.match(appSource, /const inspectLog = \(entry: LogEntry\) => \{[\s\S]*?setSelectedLog\(entry\);[\s\S]*?setDockTab\("request"\);[\s\S]*?setDockOpen\(true\);/);
+  assert.match(inspectBody, /setActivityDetailEntry\(entry\);/);
+  assert.doesNotMatch(inspectBody, /setSelectedLog|setDockTab|setDockOpen/);
   assert.match(chromeSource, /onClick=\{\(\) => onSelectLog\(entry\)\}/);
 });
 

@@ -5,6 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createDefaultConfig } from "../../src/core/config/model";
 import type { CopyMockRulesResult, LogEntry, MockRule, ProxyInstanceSummary } from "../../src/shared/contracts";
+import { ActivityDetailDialog } from "../../src/renderer/components/ActivityDetailDialog";
 import { MockPage, createBlankMockRule, findMockBodyMatches, mockRuleListLabel, mockTestBodyForRule } from "../../src/renderer/components/MockPage";
 import { QuickMockDialog, createEmptyQuickMockDraft, createQuickMockDraft, getQuickMockDraftError } from "../../src/renderer/components/QuickMockDialog";
 import { ActivityPage } from "../../src/renderer/components/WorkspacePages";
@@ -205,7 +206,7 @@ test("rule testing uses the editable request input and falls back to reqxml iden
   assert.equal(mockTestBodyForRule({ match: "/api/user" }), "");
 });
 
-test("mock navigation and activity log actions are wired into the workspace", async () => {
+test("mock navigation and activity row actions are wired into the workspace", async () => {
   const appSource = await readFile("src/renderer/App.tsx", "utf8");
   assert.deepEqual(workspaceGroups.run.items.map((item) => item.route), ["workbench", "debug", "activity", "json", "mock", "local-service"]);
   assert.match(appSource, /<PagePane active=\{route === "mock"\}>/);
@@ -213,7 +214,8 @@ test("mock navigation and activity log actions are wired into the workspace", as
   assert.match(appSource, /onTestMock=\{\(request\) => window\.forwarder\.testMock\(request\)\}/);
   assert.match(appSource, /<MockPage[\s\S]*?onFillJson=\{fillJsonPreview\}/);
   assert.match(appSource, /<QuickMockDialog/);
-  assert.match(appSource, /onQuickMock=\{setQuickMockEntry\}/);
+  assert.match(appSource, /<ActivityPage[^>]*onFillJson=\{fillJsonPreview\}[^>]*onQuickMock=\{setQuickMockEntry\}/);
+  assert.match(appSource, /<ActivityDetailDialog[\s\S]*?onQuickMock=\{\(entry\) => \{ setActivityDetailEntry\(undefined\); setQuickMockEntry\(entry\); \}\}/);
   assert.match(appSource, /const saveQuickMock = async \(rule: MockRule, openWorkspace: boolean\)/);
 
   const entry: LogEntry = {
@@ -232,6 +234,16 @@ test("mock navigation and activity log actions are wired into the workspace", as
     onQuickMock: () => undefined,
   }));
   assert.match(activity, /快速 Mock/);
+  assert.match(activity, /JSON 可视化/);
+
+  const detail = renderToStaticMarkup(createElement(ActivityDetailDialog, {
+    entry,
+    onClose: () => undefined,
+    onFillJson: () => undefined,
+    onQuickMock: () => undefined,
+  }));
+  assert.match(detail, /快速 Mock/);
+  assert.match(appSource, /<ActivityDetailDialog/);
 });
 
 test("mock page saves dirty rules before copying and exposes the environment dialog", async () => {

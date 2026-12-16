@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { AppConfig, ForwardingAddressHistory, LogEntry, ProxyInstanceSummary, RuntimeState, RuntimeStatus, UpdateState } from "../../shared/contracts";
 import { parseDirectoryInput } from "../../shared/directory-path";
 import { canCreateMockRuleFromLogEntry } from "../../shared/mock-rules";
@@ -86,10 +86,6 @@ function logDetail(entry: LogEntry): string {
   if (hasResponseData(entry)) parts.push("含应答数据");
   if (parts.length === 0) parts.push(entry.message);
   return parts.join(" · ");
-}
-
-function isRequestLog(entry: LogEntry): boolean {
-  return entry.requestPath !== undefined || entry.requestParams !== undefined;
 }
 
 function hasResponseData(entry: LogEntry): boolean {
@@ -407,7 +403,7 @@ export interface ActivityPageProps {
   /** 页面当前是否可见；隐藏时跳过反向过滤等昂贵计算，默认 true 便于测试。 */
   active?: boolean;
   onClear: () => Promise<boolean>;
-  onInspect: (entry: LogEntry) => void;
+  onInspect: (entry: LogEntry, entries: readonly LogEntry[]) => void;
   onFillJson: (text: string) => void;
   onQuickMock?: (entry: LogEntry) => void;
   focusRequest?: { entry: LogEntry; nonce: number };
@@ -512,7 +508,7 @@ export function ActivityPage({ logs, active = true, onClear, onInspect, onFillJs
     await onClear();
   };
   return <section className="lf-view-body">
-    <WorkspacePageHeader eyebrow="Runtime · Activity" title="活动" badge={<span className="lf-scope-pill"><span className="lf-status-dot running" /><strong>实时</strong></span>} description="代理生命周期、请求结果、缓存写入和错误统一进入活动流。请求记录可查看完整参数，也可快速回填请求与应答并编辑成 Mock。" actions={<><button className="lf-btn" type="button" onClick={exportLogs} disabled={filtered.length === 0}>导出</button><button className="lf-btn danger" type="button" onClick={() => void clearLogs()} disabled={logs.length === 0}>清空</button></>} />
+    <WorkspacePageHeader eyebrow="Runtime · Activity" title="活动" badge={<span className="lf-scope-pill"><span className="lf-status-dot running" /><strong>实时</strong></span>} description="代理生命周期、请求结果、缓存写入和错误统一进入活动流。点击任意记录查看完整入参与应答。" actions={<><button className="lf-btn" type="button" onClick={exportLogs} disabled={filtered.length === 0}>导出</button><button className="lf-btn danger" type="button" onClick={() => void clearLogs()} disabled={logs.length === 0}>清空</button></>} />
     <section className="lf-panel lf-simple-table-panel">
       <div className="lf-simple-toolbar"><label className="lf-search-control"><WorkspaceIcon name="search" className="lf-icon" /><input className="lf-search-input" type="search" placeholder="搜索路径、Action 或消息" value={query} onChange={(event) => setQuery(event.target.value)} /></label><div className="lf-filter-chips">{([['all', '全部'], ['request', '请求'], ['cache', '缓存'], ['error', '错误']] as const).map(([value, label]) => <button className={`lf-chip ${kind === value ? "active" : ""}`} type="button" key={value} onClick={() => setKind(value)}>{label}</button>)}</div><div className="lf-toolbar-spacer" /><span className="lf-faint lf-small">最近 {matching.length} 条</span></div>
       <div className="lf-table-wrap"><table className="lf-data-table lf-activity-table"><colgroup><col className="lf-act-col-time" /><col className="lf-act-col-level" /><col className="lf-act-col-event" /><col className="lf-act-col-status" /><col className="lf-act-col-duration" /><col className="lf-act-col-actions" /></colgroup><thead><tr><th>时间</th><th>级别</th><th>事件</th><th>状态</th><th>耗时</th><th>操作</th></tr></thead><tbody>
@@ -520,7 +516,16 @@ export function ActivityPage({ logs, active = true, onClear, onInspect, onFillJs
           const mock = isMockLog(entry);
           const status = entry.statusCode === undefined ? "—" : String(entry.statusCode);
           const focused = focusEntry !== undefined && isSameActivityLogEntry(entry, focusEntry);
-          return <tr key={`${entry.timestamp}-${index}`} ref={focused ? focusedRowRef : undefined} className={focused ? "lf-activity-focused" : undefined} tabIndex={focused ? -1 : undefined} aria-current={focused ? "true" : undefined}><td className="lf-cell-mono lf-act-time">{formatClock(entry.timestamp)}</td><td className="lf-act-level"><span className={`lf-status-badge ${mock ? "mock" : levelClass(entry.level)}`} title={mock ? entry.mockRuleName === undefined ? "命中 Mock" : `命中 ${entry.mockRuleName}` : undefined}>{mock ? "MOCK" : entry.level.toUpperCase()}</span></td><td className="lf-act-event"><div className="lf-activity-event"><span className="lf-activity-event-text" title={entry.message}><LogRowLabel message={entry.message} requestParams={entry.requestParams} hideMethod /></span></div></td><td className="lf-cell-mono lf-act-status" title={entry.statusCode === undefined ? "无状态码" : `HTTP ${entry.statusCode}`}>{status}</td><td className="lf-cell-mono lf-act-duration">{entry.durationMs === undefined ? "—" : `${entry.durationMs} ms`}</td><td className="lf-act-actions"><div className="lf-row-actions">{isRequestLog(entry) && <button className="lf-text-button" type="button" onClick={() => onInspect(entry)}>查看</button>}{hasResponseData(entry) && <button className="lf-text-button" type="button" onClick={() => onFillJson(entry.responseData!)}>JSON 可视化</button>}{canCreateMockRuleFromLogEntry(entry) && onQuickMock !== undefined && <button className="lf-text-button" type="button" onClick={() => onQuickMock(entry)}>快速 Mock</button>}{!isRequestLog(entry) && !hasResponseData(entry) && <span className="lf-faint">—</span>}</div></td></tr>;
+          const openDetails = () => onInspect(entry, filtered);
+          const handleKeyDown = (event: KeyboardEvent<HTMLTableRowElement>) => {
+            // 操作按钮自行处理键盘事件，避免回车触发整行详情。
+            if (event.target !== event.currentTarget) return;
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              openDetails();
+            }
+          };
+          return <tr key={`${entry.timestamp}-${index}`} ref={focused ? focusedRowRef : undefined} className={`lf-activity-row${focused ? " lf-activity-focused" : ""}`} tabIndex={focused ? -1 : 0} aria-current={focused ? "true" : undefined} title="点击查看详情" onClick={openDetails} onKeyDown={handleKeyDown}><td className="lf-cell-mono lf-act-time">{formatClock(entry.timestamp)}</td><td className="lf-act-level"><span className={`lf-status-badge ${mock ? "mock" : levelClass(entry.level)}`} title={mock ? entry.mockRuleName === undefined ? "命中 Mock" : `命中 ${entry.mockRuleName}` : undefined}>{mock ? "MOCK" : entry.level.toUpperCase()}</span></td><td className="lf-act-event"><div className="lf-activity-event"><span className="lf-activity-event-text" title={entry.message}><LogRowLabel message={entry.message} requestParams={entry.requestParams} hideMethod /></span></div></td><td className="lf-cell-mono lf-act-status" title={entry.statusCode === undefined ? "无状态码" : `HTTP ${entry.statusCode}`}>{status}</td><td className="lf-cell-mono lf-act-duration">{entry.durationMs === undefined ? "—" : `${entry.durationMs} ms`}</td><td className="lf-act-actions" onClick={(event) => event.stopPropagation()}><div className="lf-row-actions">{hasResponseData(entry) && <button className="lf-text-button" type="button" onClick={() => onFillJson(entry.responseData!)}>JSON 可视化</button>}{canCreateMockRuleFromLogEntry(entry) && onQuickMock !== undefined && <button className="lf-text-button" type="button" onClick={() => onQuickMock(entry)}>快速 Mock</button>}{!hasResponseData(entry) && !(canCreateMockRuleFromLogEntry(entry) && onQuickMock !== undefined) && <span className="lf-faint">—</span>}</div></td></tr>;
         })}
         {matching.length > filtered.length && <tr><td colSpan={6}><button className="lf-text-button" type="button" onClick={() => setVisibleCount((current) => current + ACTIVITY_PAGE_SIZE)}>显示更多（剩余 {matching.length - filtered.length} 条）</button></td></tr>}
       </tbody></table></div>

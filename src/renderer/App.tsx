@@ -3,6 +3,7 @@ import { createDefaultForwardingTargets, createDefaultLocalServiceConfig, DEFAUL
 import type { AppConfig, LogEntry, LogUpdate, ManualRequestConfig, ManualRequestResponse, MockRule, ProxyInstanceSummary, RuntimeStatus, UpdateState } from "../shared/contracts";
 import { responseTextToJsonPreview } from "../shared/json-preview";
 import { AppearancePage } from "./components/AppearancePage";
+import { ActivityDetailDialog } from "./components/ActivityDetailDialog";
 import { BuildPage } from "./components/BuildPage";
 import { getBuildTaskHistoryStorage, readBuildTaskHistory, upsertBuildTask, writeBuildTaskHistory } from "./build-task-history";
 import { DataBrowserPage } from "./components/DataBrowserPage";
@@ -146,6 +147,8 @@ function AppContent() {
   const [loginSuccessNotice, setLoginSuccessNotice] = useState<LoginSuccessNotice>();
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [selectedLog, setSelectedLog] = useState<LogEntry>();
+  const [activityDetailEntry, setActivityDetailEntry] = useState<LogEntry>();
+  const [activityDetailEntries, setActivityDetailEntries] = useState<readonly LogEntry[]>([]);
   const [activityFocus, setActivityFocus] = useState<{ entry: LogEntry; nonce: number }>();
   const [dockOpen, setDockOpen] = useState(false);
   const [dockTab, setDockTab] = useState<DockTab>("logs");
@@ -675,10 +678,9 @@ function AppContent() {
     mock: config.mockRules?.filter((rule) => rule.enabled).length ?? 0,
     session: Object.keys(loginCache).length,
   }), [config.mockRules, instances.length, loginCache, logs.length]);
-  const inspectLog = (entry: LogEntry) => {
-    setSelectedLog(entry);
-    setDockTab("request");
-    setDockOpen(true);
+  const inspectLog = (entry: LogEntry, entries?: readonly LogEntry[]) => {
+    setActivityDetailEntry(entry);
+    setActivityDetailEntries(entries ?? logs.slice().reverse());
   };
   const exportConfig = () => {
     const blob = new Blob([JSON.stringify(config, null, 2)], { type: "application/json" });
@@ -814,7 +816,7 @@ function AppContent() {
             <AdvancedSettingsPage config={config} version={appVersion || updateState.currentVersion} onExportConfig={exportConfig} onNotify={(message) => notify({ kind: "success", message })} />
           </PagePane>
         </main>
-        {dockOpen && <WorkspaceDock logs={logs} selected={selectedLog} tab={dockTab} onTabChange={setDockTab} onSelectLog={setSelectedLog} onClear={() => { void clearLogs(); }} onClose={() => setDockOpen(false)} onFillJson={fillJsonPreview} />}
+        {dockOpen && <WorkspaceDock logs={logs} selected={selectedLog} tab={dockTab} onTabChange={setDockTab} onSelectLog={setSelectedLog} onClear={() => { void clearLogs(); }} onClose={() => setDockOpen(false)} onFillJson={fillJsonPreview} onInspect={inspectLog} />}
       </div>
     </div>
     <WorkspaceStatusbar selectedInstance={selectedInstance} fallbackStatus={status} logCount={logs.length} version={appVersion || updateState.currentVersion} dockOpen={dockOpen} onToggleDock={() => setDockOpen((current) => !current)} onOpenOfficialWebsite={openOfficialWebsite} />
@@ -822,6 +824,7 @@ function AppContent() {
     {loginSuccessNotice !== undefined && <LoginSuccessCard notice={loginSuccessNotice} onClose={() => setLoginSuccessNotice(undefined)} onOpenCache={openLoginCache} />}
     <UpdateCard state={updateState} dismissedVersion={dismissedUpdateVersion} hiddenDuringDownloadVersion={hiddenDownloadVersion} onDownload={downloadUpdate} onInstall={installUpdate} onDismiss={dismissUpdate} />
     {updateDismissPrompt && updateState.state === "downloading" && <UpdateCancelDialog version={updateState.update?.version} busy={updateCancelBusy} onContinue={continueUpdateDownload} onHide={hideUpdateDuringDownload} onStop={stopUpdateDownload} />}
+    {activityDetailEntry !== undefined && <ActivityDetailDialog entry={activityDetailEntry} entries={activityDetailEntries} onClose={() => setActivityDetailEntry(undefined)} onNavigate={setActivityDetailEntry} onFillJson={(text) => { setActivityDetailEntry(undefined); fillJsonPreview(text); }} onQuickMock={(entry) => { setActivityDetailEntry(undefined); setQuickMockEntry(entry); }} />}
     {quickMockEntry !== undefined && <QuickMockDialog key={`${quickMockEntry.timestamp}-${quickMockEntry.message}`} entry={quickMockEntry} onClose={() => setQuickMockEntry(undefined)} onSave={saveQuickMock} />}
   </main>;
 }
