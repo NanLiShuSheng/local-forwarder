@@ -409,7 +409,7 @@ test("local server decrypts real DD07 request bodies and keeps the header Action
 test("local server records TZT responses separately and keeps unmatched responses", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "local-forwarder-local-server-tzt-response-"));
   const request = mobileTztFrame({
-    action: 3010,
+    action: 49000,
     reqNo: "6",
     body: encodeTztBody({
       ReqTag: "4774395456=6=2=0.2.4507053312=818488010513.985",
@@ -417,16 +417,16 @@ test("local server records TZT responses separately and keeps unmatched response
     }, "request"),
   });
   const matchedResponse = mobileTztFrame({
-    action: 3010,
+    action: 49000,
     reqNo: "6",
     data: "4774395456=6=2=0.2.4507053312=818488010513.985",
-    body: encodeTztBody({ Action: "3010", Reqno: "6", ErrorNo: "0", Grid: "a|b" }, "response"),
+    body: encodeTztBody({ Action: "49000", Reqno: "6", ErrorNo: "0", Grid: "a|b" }, "response"),
   });
   const unmatchedResponse = mobileTztFrame({
-    action: 3010,
+    action: 49000,
     reqNo: "999",
     data: "4774395456=999=2=0.2.4507053312=818488010513.985",
-    body: encodeTztBody({ Action: "3010", Reqno: "999", ErrorNo: "0", Grid: "c|d" }, "response"),
+    body: encodeTztBody({ Action: "49000", Reqno: "999", ErrorNo: "0", Grid: "c|d" }, "response"),
   });
   const fileDownloadResponse = mobileTztFrame({
     action: 255,
@@ -470,7 +470,7 @@ test("local server records TZT responses separately and keeps unmatched response
       const requestJson = JSON.parse(logs.requests[0]?.json ?? "{}") as Record<string, unknown>;
       assert.equal("response" in requestJson, false);
       assert.deepEqual(requestJson.request, {
-        Action: "3010",
+        Action: "49000",
         Reqno: "6",
         ReqTag: "4774395456=6=2=0.2.4507053312=818488010513.985",
         foo: "bar",
@@ -478,18 +478,18 @@ test("local server records TZT responses separately and keeps unmatched response
 
       const matchedLog = logs.responses.find((entry) => (JSON.parse(entry.json ?? "{}") as Record<string, unknown>).Reqno === "6");
       assert.ok(matchedLog !== undefined);
-      assert.match(matchedLog.message, /TZT 应答 · Action=3010 · Reqno=6 · ErrorNo=0/);
+      assert.match(matchedLog.message, /TZT 应答 · Action=49000 · Reqno=6 · ErrorNo=0/);
       const matchedJson = JSON.parse(matchedLog.json ?? "{}") as Record<string, unknown>;
       assert.equal(matchedJson.type, "response");
-      assert.equal(matchedJson.Action, "3010");
+      assert.equal(matchedJson.Action, "49000");
       assert.equal(matchedJson.ErrorNo, "0");
       assert.deepEqual(matchedJson.request, {
-        Action: "3010",
+        Action: "49000",
         Reqno: "6",
         ReqTag: "4774395456=6=2=0.2.4507053312=818488010513.985",
         foo: "bar",
       });
-      assert.deepEqual(matchedJson.response, { Action: "3010", Reqno: "6", ErrorNo: "0", Grid: "a|b" });
+      assert.deepEqual(matchedJson.response, { Action: "49000", Reqno: "6", ErrorNo: "0", Grid: "a|b" });
       assert.equal(typeof matchedJson.durationMs, "number");
 
       const unmatchedLog = logs.responses.find((entry) => (JSON.parse(entry.json ?? "{}") as Record<string, unknown>).Reqno === "999");
@@ -497,7 +497,7 @@ test("local server records TZT responses separately and keeps unmatched response
       const unmatchedJson = JSON.parse(unmatchedLog.json ?? "{}") as Record<string, unknown>;
       assert.equal(unmatchedJson.durationMs, undefined);
       assert.equal("request" in unmatchedJson, false);
-      assert.deepEqual(unmatchedJson.response, { Action: "3010", Reqno: "999", ErrorNo: "0", Grid: "c|d" });
+      assert.deepEqual(unmatchedJson.response, { Action: "49000", Reqno: "999", ErrorNo: "0", Grid: "c|d" });
       assert.equal(logs.responses.some((entry) => (JSON.parse(entry.json ?? "{}") as Record<string, unknown>).Action === "255"), false);
       socket.destroy();
     } finally {
@@ -639,6 +639,84 @@ test("local server serves Action=255 from the selected DownLoad directory", asyn
       assert.match(missingValues.ErrorMessage ?? "", /服务器不支持该文件的下载！/);
       await new Promise((resolve) => setTimeout(resolve, 30));
       assert.equal(received.length, 0);
+      socket.destroy();
+    } finally {
+      await server.stop();
+    }
+  } finally {
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("local server serves Action=3010 from local .d trailer CRCs", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "local-forwarder-local-server-file-sync-"));
+  const received: Buffer[] = [];
+  const upstream = net.createServer((socket) => {
+    socket.on("data", (chunk: Buffer) => received.push(chunk));
+    socket.on("error", () => undefined);
+  });
+  try {
+    const fixture = await createFixture(directory);
+    const resourceDirectory = path.join(fixture.encryptionDirectory, "DownLoad", "newzt", "fengmian");
+    const payload = Buffer.from("<html>new</html>", "utf8");
+    const trailer = Buffer.alloc(4);
+    const version = crc32(payload) >>> 0;
+    trailer.writeUInt32LE(version);
+    const fileBytes = Buffer.concat([payload, trailer]);
+    await mkdir(resourceDirectory, { recursive: true });
+    await writeFile(path.join(resourceDirectory, "ywbl_fengmian.html.d"), fileBytes);
+    await new Promise<void>((resolve, reject) => {
+      upstream.once("error", reject);
+      upstream.listen(0, "127.0.0.1", () => resolve());
+    });
+    const upstreamAddress = upstream.address();
+    assert.ok(upstreamAddress !== null && typeof upstreamAddress !== "string");
+    const localService = new LocalService(
+      { enabled: true, encryptionDirectory: fixture.encryptionDirectory, routeAddress: `127.0.0.1:${upstreamAddress.port}` },
+      { configDirectory: fixture.configDirectory },
+    );
+    const server = new LocalServer({ localService, bindHost: "127.0.0.1", port: 0 });
+    try {
+      const started = await server.start();
+      const socket = await connect(started.port);
+      const request = mobileTztFrame({
+        action: 3010,
+        reqNo: "7",
+        body: encodeTztBody({
+          Action: "3010",
+          Reqno: "7",
+          ReqTag: "4774395456=7=2=0.2.4507053312=818488010513.985",
+          IphoneKey: "0",
+          GRID: [
+            `/newzt/fengmian/ywbl_fengmian.html.d|${version}|`,
+            `/newzt/fengmian/ywbl_fengmian.html.d=${version}`,
+            "/newzt/fengmian/ywbl_fengmian.html.d=1",
+            "/newzt/fengmian/not-exist.html.d|2|",
+          ].join("\r\n"),
+        }, "request"),
+      });
+      const responsePromise = readTztFrame(socket);
+      socket.write(request);
+      const response = await responsePromise;
+      const values = decodeMobileTztFrame(response);
+      assert.equal(response.readUInt16LE(6), 3010);
+      assert.equal(values.Action, "3010");
+      assert.equal(values.Reqno, "7");
+      assert.equal(values.ErrorNo, "2");
+      assert.equal(values.iPhoneKey, "0");
+      assert.deepEqual((values.Grid ?? "").split("\r\n"), [
+        "/newzt/fengmian/ywbl_fengmian.html.d|",
+        "/newzt/fengmian/not-exist.html.d|",
+      ]);
+      const dataLength = response.readUInt16LE(10);
+      assert.equal(response.subarray(12, 12 + dataLength).toString("utf8"), "7");
+      assert.deepEqual(response.subarray(12 + dataLength, 18 + dataLength), Buffer.alloc(6));
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(received.length, 0);
+      const logs = server.status().logs.filter((entry) => entry.protocol === "tcp" && entry.action === "3010");
+      assert.equal(logs.some((entry) => entry.kind === "request"), true);
+      assert.equal(logs.some((entry) => entry.kind === "response"), true);
       socket.destroy();
     } finally {
       await server.stop();
