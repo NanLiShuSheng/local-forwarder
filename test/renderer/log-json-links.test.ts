@@ -238,7 +238,7 @@ test("activity focus expands the first page when the target is older than it", (
 
 test("App routes activity details through the shared JSON prefill and closes the detail dialog", async () => {
   const source = await readFile("src/renderer/App.tsx", "utf8");
-  assert.match(source, /<ActivityPage logs=\{logs\} active=\{route === "activity"\} onClear=\{clearLogs\} onInspect=\{inspectLog\} onFillJson=\{fillJsonPreview\} onQuickMock=\{setQuickMockEntry\} focusRequest=\{activityFocus\} \/>/);
+  assert.match(source, /<ActivityPage logs=\{logs\} active=\{route === "activity"\} onClear=\{clearLogs\} onInspect=\{inspectLog\} onFillJson=\{fillJsonPreview\} onQuickMock=\{setQuickMockEntry\} \/>/);
   assert.match(source, /const inspectLog = \(entry: LogEntry, entries\?: readonly LogEntry\[\]\) => \{\s*setActivityDetailEntry\(entry\);\s*setActivityDetailEntries\(entries \?\? logs\.slice\(\)\.reverse\(\)\);\s*\};/);
   assert.match(source, /<ActivityDetailDialog[^\n]*entry=\{activityDetailEntry\}[^\n]*entries=\{activityDetailEntries\}[^\n]*onClose=\{\(\) => setActivityDetailEntry\(undefined\)\}[^\n]*onNavigate=\{setActivityDetailEntry\}[^\n]*onFillJson=\{\(text\) => \{ setActivityDetailEntry\(undefined\); fillJsonPreview\(text\); \}\}/);
   assert.match(source, /<ActivityDetailDialog[^\n]*onQuickMock=\{\(entry\) => \{ setActivityDetailEntry\(undefined\); setQuickMockEntry\(entry\); \}\}/);

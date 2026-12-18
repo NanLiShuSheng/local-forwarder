@@ -21,7 +21,6 @@ test("translates address-in-use errors into one Chinese message", () => {
 });
 
 test("translates English configuration errors without leaking implementation text", () => {
-  assert.equal(toUserError("stop the service before changing configuration", "配置保存失败"), "配置未保存，请先停止服务");
   assert.equal(toUserError("Invalid request payload: request.port", "请求失败"), "请求参数无效，请检查输入内容");
   assert.equal(toUserError("unexpected native failure", "操作失败"), "操作失败");
 });

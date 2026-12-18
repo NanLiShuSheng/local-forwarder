@@ -149,7 +149,6 @@ function AppContent() {
   const [selectedLog, setSelectedLog] = useState<LogEntry>();
   const [activityDetailEntry, setActivityDetailEntry] = useState<LogEntry>();
   const [activityDetailEntries, setActivityDetailEntries] = useState<readonly LogEntry[]>([]);
-  const [activityFocus, setActivityFocus] = useState<{ entry: LogEntry; nonce: number }>();
   const [dockOpen, setDockOpen] = useState(false);
   const [dockTab, setDockTab] = useState<DockTab>("logs");
   const [commandOpen, setCommandOpen] = useState(false);
@@ -206,10 +205,6 @@ function AppContent() {
   const backfillBuildTask = useCallback((task: BuildTask) => {
     setBuildBackfillTask(task);
     navigate("build");
-  }, [navigate]);
-  const focusActivityLog = useCallback((entry: LogEntry) => {
-    setActivityFocus((current) => ({ entry, nonce: (current?.nonce ?? 0) + 1 }));
-    navigate("activity");
   }, [navigate]);
   const clearBuildBackfillTask = useCallback(() => setBuildBackfillTask(undefined), []);
 
@@ -273,6 +268,16 @@ function AppContent() {
   useEffect(() => {
     if (status.error !== undefined) notifyError(status.error, "代理运行失败");
   }, [notifyError, status.error]);
+
+  useEffect(() => {
+    if (status.error === undefined) return;
+    // 自动重启失败回滚后，主进程会保留最新热配置并恢复旧监听字段；重新读取配置可让输入框展示实际生效值。
+    let disposed = false;
+    void window.forwarder.getConfig().then((nextConfig) => {
+      if (!disposed) setConfig((current) => updateIfChanged(current, nextConfig));
+    }).catch(() => undefined);
+    return () => { disposed = true; };
+  }, [status.error]);
 
   useEffect(() => {
     let mounted = true;
@@ -748,11 +753,11 @@ function AppContent() {
           </PagePane>
 
           <PagePane active={route === "activity"}>
-            <ActivityPage logs={logs} active={route === "activity"} onClear={clearLogs} onInspect={inspectLog} onFillJson={fillJsonPreview} onQuickMock={setQuickMockEntry} focusRequest={activityFocus} />
+            <ActivityPage logs={logs} active={route === "activity"} onClear={clearLogs} onInspect={inspectLog} onFillJson={fillJsonPreview} onQuickMock={setQuickMockEntry} />
           </PagePane>
 
           <PagePane active={route === "mock"}>
-            <MockPage key={selectedInstance?.id ?? "default"} config={config} status={selectedInstance?.status ?? status} instanceId={selectedInstance?.id ?? ""} instanceName={selectedInstance?.name ?? "当前环境"} instances={instances} logs={logs} focusRuleId={mockFocusRuleId} onFocusHandled={clearMockFocusRule} onSaveConfig={save} onCopyMockRules={(sourceInstanceId, targetInstanceIds) => window.forwarder.copyMockRules(sourceInstanceId, targetInstanceIds)} onTestMock={(request) => window.forwarder.testMock(request)} onFillJson={fillJsonPreview} onNavigate={navigate} onFocusLog={focusActivityLog} />
+            <MockPage key={selectedInstance?.id ?? "default"} config={config} status={selectedInstance?.status ?? status} instanceId={selectedInstance?.id ?? ""} instanceName={selectedInstance?.name ?? "当前环境"} instances={instances} focusRuleId={mockFocusRuleId} onFocusHandled={clearMockFocusRule} onSaveConfig={save} onCopyMockRules={(sourceInstanceId, targetInstanceIds) => window.forwarder.copyMockRules(sourceInstanceId, targetInstanceIds)} onNavigate={navigate} />
           </PagePane>
 
           <PagePane active={route === "debug"}>
@@ -798,7 +803,7 @@ function AppContent() {
           </PagePane>
 
           <PagePane active={route === "local-service"}>
-            <KeepAlivePane active={route === "local-service"}><LocalServicePage config={config} active={route === "local-service"} onSave={save} onFillJson={fillJsonPreview} /></KeepAlivePane>
+            <KeepAlivePane active={route === "local-service"}><LocalServicePage config={config} active={route === "local-service"} onSave={save} onFillJson={fillJsonPreview} onQuickMock={setQuickMockEntry} /></KeepAlivePane>
           </PagePane>
 
           <PagePane active={route === "appearance"}>

@@ -148,12 +148,22 @@ export interface LocalServerLogEntry {
   level: "debug" | "info" | "warn" | "error";
   kind: LocalServerLogKind;
   message: string;
+  /** 该请求由 Mock 规则直接应答；用于本地服务器日志区分真实转发。 */
+  mock?: boolean;
+  /** 命中的 Mock 规则名称；仅在 mock=true 时出现。 */
+  mockRuleName?: string;
+  /** 命中的 Mock 规则 ID；用于与活动日志共用快速 Mock 与详情能力。 */
+  mockRuleId?: string;
   protocol?: "http" | "tcp";
   connectionId?: string;
   remoteAddress?: string;
   route?: string;
   action?: string;
   requestPath?: string;
+  /** 原始请求行与请求体，格式与活动日志的 requestParams 一致。 */
+  requestParams?: string;
+  /** 上游或 Mock 返回的应答正文，格式与活动日志的 responseData 一致。 */
+  responseData?: string;
   statusCode?: number;
   durationMs?: number;
   bytesIn?: number;

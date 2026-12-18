@@ -6,7 +6,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createDefaultConfig } from "../../src/core/config/model";
 import type { CopyMockRulesResult, LogEntry, MockRule, ProxyInstanceSummary } from "../../src/shared/contracts";
 import { ActivityDetailDialog } from "../../src/renderer/components/ActivityDetailDialog";
-import { MockPage, createBlankMockRule, findMockBodyMatches, mockRuleListLabel, mockTestBodyForRule } from "../../src/renderer/components/MockPage";
+import { MockJsonTreeEditorDialog } from "../../src/renderer/components/MockJsonTreeEditorDialog";
+import { MockPayloadEditorDialog } from "../../src/renderer/components/MockPayloadEditorDialog";
+import { MockPage, createBlankMockRule, mockRuleListLabel, mockTestBodyForRule, summarizeMockRequestParams, summarizeMockResponseBody } from "../../src/renderer/components/MockPage";
 import { QuickMockDialog, createEmptyQuickMockDraft, createQuickMockDraft, getQuickMockDraftError } from "../../src/renderer/components/QuickMockDialog";
 import { ActivityPage } from "../../src/renderer/components/WorkspacePages";
 import { ToastProvider } from "../../src/renderer/components/ToastProvider";
@@ -51,20 +53,16 @@ const reqxmlRule: MockRule = {
   body: "{\"customer\":\"mocked\"}",
 };
 
-function renderMockPage(mockRules: MockRule[] = [], logs: LogEntry[] = [], targets: ProxyInstanceSummary[] = [environment("second", "测试环境", 18081)]): string {
+function renderMockPage(mockRules: MockRule[] = [], targets: ProxyInstanceSummary[] = [environment("second", "测试环境", 18081)]): string {
   return renderToStaticMarkup(createElement(ToastProvider, null, createElement(MockPage, {
     config: { ...createDefaultConfig(), mockRules },
     status: stopped,
     instanceId: "first",
     instanceName: "本地环境",
     instances: [environment("first", "本地环境", 18080), ...targets],
-    logs,
     onSaveConfig: async () => true,
     onCopyMockRules: async (): Promise<CopyMockRulesResult> => ({ ok: true, copiedRuleCount: mockRules.length, copiedInstanceIds: ["second"] }),
-    onTestMock: async () => ({ ok: true }),
-    onFillJson: () => undefined,
     onNavigate: () => undefined,
-    onFocusLog: () => undefined,
   })));
 }
 
@@ -85,17 +83,22 @@ test("mock workspace renders an empty state and the complete rule editor", () =>
   assert.doesNotMatch(populated, /disabled=""[^>]*>复制到环境/);
   assert.match(populated, /登录成功/);
   assert.match(populated, /\/api\/login/);
-  assert.match(populated, /规则测试/);
-  assert.match(populated, /响应体/);
   assert.match(populated, /请求入参/);
-  assert.match(populated, /aria-label="搜索响应体"/);
-  assert.match(populated, /placeholder="搜索字段值"/);
-  assert.match(populated, /aria-label="上一个响应体匹配"/);
-  assert.match(populated, /aria-label="下一个响应体匹配"/);
-  assert.match(populated, /aria-label="Mock 请求入参"/);
+  assert.match(populated, />编辑入参<\/button>/);
+  assert.match(populated, /应答数据/);
+  assert.match(populated, />编辑应答<\/button>/);
+  assert.match(populated, /lf-mock-payload-preview/);
   assert.match(populated, /\{\n  &quot;ErrorNo&quot;: &quot;0&quot;\n\}/);
-  assert.match(populated, />格式化<\/button>/);
-  assert.match(populated, /最近命中/);
+  assert.doesNotMatch(populated, /aria-label="Mock 请求入参"/);
+  assert.doesNotMatch(populated, /aria-label="Mock 响应体"/);
+  assert.doesNotMatch(populated, /aria-label="搜索响应体"/);
+  assert.doesNotMatch(populated, />树形编辑<\/button>/);
+  assert.doesNotMatch(populated, /lf-mock-request-input|lf-mock-body-editor/);
+  assert.doesNotMatch(populated, /<textarea/);
+  assert.doesNotMatch(populated, /规则测试/);
+  assert.doesNotMatch(populated, /最近命中/);
+  assert.doesNotMatch(populated, /从真实响应开始/);
+  assert.doesNotMatch(populated, /lf-mock-side/);
   assert.match(populated, /保存规则/);
   assert.match(populated, /120/);
   assert.match(populated, /lf-mock-editor-actions[\s\S]*?>删除<\/button><button class="lf-btn primary small"[^>]*>保存规则<\/button>/);
@@ -112,22 +115,103 @@ test("mock workspace renders an empty state and the complete rule editor", () =>
   assert.doesNotMatch(reqxml, /lf-mock-submatch-grid/);
 });
 
-test("finds response body field values case-insensitively and cycles through every match", () => {
-  const body = '{"customerNo":"5940043","CustomerName":"张三","nested":{"customerNo":"5940043"}}';
-  assert.deepEqual(findMockBodyMatches(body, "customerno").map((match) => body.slice(match.start, match.end)), [
-    "customerNo",
-    "customerNo",
+test("the JSON tree editor renders tree, inspector, source mode and apply controls", async () => {
+  const body = JSON.stringify({
+    code: "0000",
+    data: {
+      customer: { name: "张三", level: "VIP" },
+      items: [{ id: 1 }, { id: 2 }],
+    },
+  });
+  const markup = renderToStaticMarkup(createElement(MockJsonTreeEditorDialog, {
+    title: "客户详情",
+    subtitle: "POST /reqxml",
+    body,
+    onClose: () => undefined,
+    onApply: () => undefined,
+  }));
+  assert.match(markup, /Mock 响应体 · 树形编辑/);
+  assert.match(markup, /客户详情/);
+  assert.match(markup, /树形编辑/);
+  assert.match(markup, /源码编辑/);
+  assert.match(markup, /aria-label="搜索 JSON 字段或值"/);
+  assert.match(markup, /JSON 结构/);
+  assert.match(markup, /aria-label="Mock 响应 JSON 结构"/);
+  assert.match(markup, /节点属性/);
+  assert.match(markup, /aria-label="JSON 节点类型"/);
+  assert.match(markup, /替换子树/);
+  assert.match(markup, /新增字段/);
+  assert.match(markup, /新增数组项/);
+  assert.match(markup, />应用修改<\/button>/);
+
+  const [mockSource, dialogSource] = await Promise.all([
+    readFile("src/renderer/components/MockPage.tsx", "utf8"),
+    readFile("src/renderer/components/MockJsonTreeEditorDialog.tsx", "utf8"),
   ]);
-  assert.deepEqual(findMockBodyMatches(body, "customername").map((match) => body.slice(match.start, match.end)), ["CustomerName"]);
-  assert.deepEqual(findMockBodyMatches(body, "5940043").map((match) => match.start), [15, 68]);
-  assert.deepEqual(findMockBodyMatches(body, "   "), []);
+  assert.match(mockSource, /<MockJsonTreeEditorDialog[\s\S]*?body=\{selected\.body\}[\s\S]*?onApply=\{applyResponseBody\}/);
+  assert.match(mockSource, /<MockPayloadEditorDialog[\s\S]*?kind="request"[\s\S]*?onApply=\{applyRequestParams\}/);
+  assert.match(mockSource, /<MockPayloadEditorDialog[\s\S]*?kind="response"/);
+  assert.match(mockSource, /const applyResponseBody = \(value: string\) => \{[\s\S]*?updateSelected\(\{ body: value \}\)/);
+  assert.match(dialogSource, /parseJsonTreeDocument/);
+  assert.match(dialogSource, /setJsonTreeValueAtPath/);
+  assert.match(dialogSource, /JSON\.stringify\(committedDraft, null, 2\)/);
 });
 
-test("searching does not move the editor cursor when response body content changes", async () => {
-  const source = await readFile("src/renderer/components/MockPage.tsx", "utf8");
-  assert.doesNotMatch(source, /useEffect\(\(\) => \{[\s\S]*?setSelectionRange\(activeBodyMatch\.start, activeBodyMatch\.end\)[\s\S]*?\}, \[activeBodyMatch, bodyDraft, bodySearch\]\)/);
-  assert.match(source, /const updateBodySearch = \(value: string\) => \{[\s\S]*?findMockBodyMatches\(bodyDraft, value\)\[0\][\s\S]*?selectBodyMatchInEditor\(firstMatch\)/);
-  assert.match(source, /onChange=\{\(event\) => updateBodySearch\(event\.target\.value\)\}/);
+test("the JSON tree editor marks stringified JSON nodes as expandable", async () => {
+  const body = JSON.stringify({
+    CZZJMMZH: JSON.stringify('[{"zzhbz":"1","zhzt":"0"}]'),
+  });
+  const markup = renderToStaticMarkup(createElement(MockJsonTreeEditorDialog, {
+    title: "客户详情",
+    subtitle: "POST /reqxml",
+    body,
+    onClose: () => undefined,
+    onApply: () => undefined,
+  }));
+  assert.match(markup, /lf-mock-json-tree-json-badge/);
+  assert.match(markup, />JSON ×2<\/span>/);
+
+  const dialogSource = await readFile("src/renderer/components/MockJsonTreeEditorDialog.tsx", "utf8");
+  assert.match(dialogSource, /parseJsonStringContainer/);
+  assert.match(dialogSource, /encodeJsonStringLayers/);
+  assert.match(dialogSource, /保留字符串外壳/);
+});
+
+test("mock payload summaries stay compact and never expose inline editors", () => {
+  const request = summarizeMockRequestParams("action=187&serviceId=esb.customer.detail");
+  assert.equal(request.empty, false);
+  assert.match(request.meta, /2 个参数/);
+  assert.match(request.preview, /action=187/);
+  assert.match(request.preview, /serviceId=esb\.customer\.detail/);
+
+  const response = summarizeMockResponseBody('{"ErrorNo":"0","data":{"id":1}}');
+  assert.equal(response.empty, false);
+  assert.match(response.meta, /JSON 对象/);
+  assert.match(response.meta, /节点/);
+  assert.match(response.preview, /\n  "ErrorNo"/);
+
+  assert.equal(summarizeMockResponseBody("plain text").meta.startsWith("纯文本"), true);
+  assert.equal(summarizeMockResponseBody("").empty, true);
+});
+
+test("request parameters are edited in a dialog with formatting and reqxml identity", () => {
+  const markup = renderToStaticMarkup(createElement(MockPayloadEditorDialog, {
+    kind: "request",
+    title: "客户详情",
+    subtitle: "POST /reqxml",
+    value: "action=187&serviceId=esb.customer.detail&USER_TOKEN=demo",
+    maxBytes: 16_384,
+    reqxmlMatch: true,
+    onClose: () => undefined,
+    onApply: () => undefined,
+  }));
+  assert.match(markup, /编辑请求入参/);
+  assert.match(markup, /aria-label="Mock 请求入参"/);
+  assert.match(markup, />格式化参数<\/button>/);
+  assert.match(markup, /action=187/);
+  assert.match(markup, /serviceId=esb\.customer\.detail/);
+  assert.match(markup, />应用修改<\/button>/);
+  assert.match(markup, />取消<\/button>/);
 });
 
 test("auto-formats compact JSON response bodies for editing while preserving non-JSON text", () => {
@@ -177,9 +261,6 @@ test("new mock rules open a confirmation dialog before being added and can be cl
   assert.match(source, /const saveNewMockRule = async \(rule: MockRule\): Promise<boolean> => \{[\s\S]*?saveRules\(nextRules[\s\S]*?if \(!saved\) return false;[\s\S]*?setRules\(nextRules\)[\s\S]*?setNewMockRule\(undefined\)/);
   assert.match(source, /<QuickMockDialog[^>]*initialRule=\{newMockRule\}/);
   assert.match(source, /const clearMockRules = async \(\) => \{[\s\S]*?window\.confirm[\s\S]*?setRules\(nextRules\)[\s\S]*?saveRules\(nextRules, "已清空 Mock 数据"\)/);
-  assert.match(source, /onFillJson\(testResult\.body/);
-  assert.match(source, />JSON 可视化<\/button>/);
-  assert.doesNotMatch(source, /testResult\.hitMock \? "MOCK"/);
 });
 
 test("the new mock dialog waits for confirmation and defaults to POST /reqxml", () => {
@@ -198,7 +279,7 @@ test("the new mock dialog waits for confirmation and defaults to POST /reqxml", 
   assert.doesNotMatch(markup, /保存并打开工作台/);
 });
 
-test("rule testing uses the editable request input and falls back to reqxml identifiers", () => {
+test("mock request body derivation uses the editable request input and falls back to reqxml identifiers", () => {
   assert.equal(mockTestBodyForRule({ match: "/reqxml", requestParams: "POST /reqxml\n\naction=187&serviceId=esb.demo" }), "action=187&serviceId=esb.demo");
   assert.equal(mockTestBodyForRule({ match: "/reqxml", requestParams: "action=187\nserviceId=esb.demo" }), "action=187&serviceId=esb.demo");
   assert.equal(mockTestBodyForRule({ match: "/reqxml", requestParams: "action=188&USER_TOKEN=demo" }), "action=188&USER_TOKEN=demo");
@@ -211,8 +292,6 @@ test("mock navigation and activity row actions are wired into the workspace", as
   assert.deepEqual(workspaceGroups.run.items.map((item) => item.route), ["workbench", "debug", "activity", "json", "mock", "local-service"]);
   assert.match(appSource, /<PagePane active=\{route === "mock"\}>/);
   assert.match(appSource, /<MockPage key=\{selectedInstance\?\.id/);
-  assert.match(appSource, /onTestMock=\{\(request\) => window\.forwarder\.testMock\(request\)\}/);
-  assert.match(appSource, /<MockPage[\s\S]*?onFillJson=\{fillJsonPreview\}/);
   assert.match(appSource, /<QuickMockDialog/);
   assert.match(appSource, /<ActivityPage[^>]*onFillJson=\{fillJsonPreview\}[^>]*onQuickMock=\{setQuickMockEntry\}/);
   assert.match(appSource, /<ActivityDetailDialog[\s\S]*?onQuickMock=\{\(entry\) => \{ setActivityDetailEntry\(undefined\); setQuickMockEntry\(entry\); \}\}/);
@@ -266,30 +345,19 @@ test("mock page saves dirty rules before copying and exposes the environment dia
   assert.match(usageSource, /"mock_copy"/);
 });
 
-test("recent mock hits are clickable and navigate to a focused activity record", async () => {
-  const hit: LogEntry = {
-    timestamp: "2026-11-30T06:00:00.000Z",
-    level: "info",
-    message: "POST /api/login",
-    requestPath: "/api/login",
-    statusCode: 200,
-    durationMs: 15,
-    mockRuleId: rule.id,
-    mockRuleName: rule.name,
-  };
-  const markup = renderMockPage([rule], [hit]);
-  assert.match(markup, /<button[^>]*class="lf-mock-hit-row"[^>]*title="在活动中定位这条记录"/);
-  assert.match(markup, /aria-label="在活动中定位 [^"]*\/api\/login"/);
-  assert.match(markup, /class="lf-mock-hit-tail"><b>200<\/b><span aria-hidden="true">›<\/span>/);
-
-  const [appSource, mockSource] = await Promise.all([
-    readFile("src/renderer/App.tsx", "utf8"),
+test("mock page hides the former rule-test and recent-hit column", async () => {
+  const [markup, source, styles] = await Promise.all([
+    Promise.resolve(renderMockPage([rule])),
     readFile("src/renderer/components/MockPage.tsx", "utf8"),
+    readFile("src/renderer/styles.css", "utf8"),
   ]);
-  assert.match(mockSource, /onClick=\{\(\) => onFocusLog\(entry\)\}/);
-  assert.match(appSource, /const focusActivityLog = useCallback\(\(entry: LogEntry\) => \{[\s\S]*?setActivityFocus[\s\S]*?navigate\("activity"\)/);
-  assert.match(appSource, /<ActivityPage logs=\{logs\}[\s\S]*?focusRequest=\{activityFocus\}/);
-  assert.match(appSource, /onFocusLog=\{focusActivityLog\}/);
+  assert.doesNotMatch(markup, /规则测试/);
+  assert.doesNotMatch(markup, /最近命中/);
+  assert.doesNotMatch(markup, /从真实响应开始/);
+  assert.doesNotMatch(markup, /lf-mock-side/);
+  assert.doesNotMatch(source, /onFocusLog|onTestMock|recentHits|testResult|lf-mock-side/);
+  assert.ok(styles.includes("grid-template-columns: minmax(238px, 278px) minmax(0, 1fr);"));
+  assert.doesNotMatch(styles, /\.lf-mock-(side|test-card|hits-card|tip)/);
 });
 
 test("quick mock dialog backfills request parameters and response for direct editing", () => {

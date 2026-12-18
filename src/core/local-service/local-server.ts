@@ -4,7 +4,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { crc32 } from "node:zlib";
-import type { LocalServerConnection, LocalServerLanAddress, LocalServerLogEntry, LocalServerStatus, LogEntry } from "../../shared/contracts";
+import type { LocalServerConnection, LocalServerLanAddress, LocalServerLogEntry, LocalServerStatus, LogEntry, MockRule } from "../../shared/contracts";
 import { HttpProxy, type TcpBridgeLike } from "../http/http-proxy";
 import { TcpBridgePool } from "../tcp/tcp-bridge";
 import { createTztCodec, type TztCodec } from "../tcp/tzt-codec";
@@ -29,6 +29,14 @@ const TZT_RESOURCE_DOWNLOAD_ERROR = "-202007";
 const TZT_MAX_LOCAL_RESOURCE_BYTES = 32 * 1024 * 1024;
 
 type ClosableTcpBridge = TcpBridgeLike & { close?: () => Promise<void> };
+
+/** 统计一条本地服务器日志占用的近似字节数，供日志窗口裁剪使用。 */
+function localServerLogEntryBytes(entry: LocalServerLogEntry): number {
+  return Buffer.byteLength(entry.message, "utf8")
+    + Buffer.byteLength(entry.json ?? "", "utf8")
+    + Buffer.byteLength(entry.requestParams ?? "", "utf8")
+    + Buffer.byteLength(entry.responseData ?? "", "utf8");
+}
 
 type LocalProtocol = "http" | "tcp";
 type TztMagic = "B707" | "DD07" | "E007";
@@ -107,6 +115,8 @@ export interface LocalServerOptions {
   bindHost?: string;
   port?: number;
   timeoutMs?: number;
+  /** 与当前代理实例共享的 Mock 规则；HTTP 请求在本地服务器内直接应答。 */
+  mockRules?: readonly MockRule[];
   tcpBridge?: TcpBridgeLike;
   tztCodec?: TztCodec;
   onLog?: (entry: LogEntry) => void;
@@ -115,6 +125,16 @@ export interface LocalServerOptions {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * 复制 Mock 规则快照，避免调用方后续修改配置对象时影响已启动的本地服务器。
+ *
+ * @param rules 当前实例的 Mock 规则；未配置时为 undefined 或空数组。
+ * @returns 独立规则数组，headers 也完成一层复制。
+ */
+function cloneMockRules(rules: readonly MockRule[] | undefined): MockRule[] {
+  return (rules ?? []).map((rule) => ({ ...rule, headers: { ...rule.headers } }));
 }
 
 function normalizeRemoteAddress(address: string | undefined): string {
@@ -532,6 +552,7 @@ export class LocalServer {
   private readonly bindHost: string;
   private readonly configuredPort: number;
   private readonly timeoutMs: number;
+  private mockRules: MockRule[];
   private readonly injectedBridge: TcpBridgeLike | undefined;
   private readonly injectedCodec: TztCodec | undefined;
   private readonly onLog: ((entry: LogEntry) => void) | undefined;
@@ -560,6 +581,7 @@ export class LocalServer {
     this.bindHost = options.bindHost ?? "0.0.0.0";
     this.configuredPort = options.port ?? DEFAULT_LOCAL_SERVER_PORT;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_LOCAL_SERVER_TIMEOUT_MS;
+    this.mockRules = cloneMockRules(options.mockRules);
     this.injectedBridge = options.tcpBridge;
     this.injectedCodec = options.tztCodec;
     this.onLog = options.onLog;
@@ -590,6 +612,17 @@ export class LocalServer {
       ...(this.error === undefined ? {} : { error: this.error }),
       ...(this.warning === undefined ? {} : { warning: this.warning }),
     };
+  }
+
+  /**
+   * 热更新当前实例的 HTTP Mock 规则。
+   *
+   * @param rules 最新规则快照；会复制规则和 headers，避免外部修改影响运行中的服务器。
+   * 本地服务器未启动时只保存规则，下一次启动注入内部 HttpProxy；已启动时立即生效。
+   */
+  public setMockRules(rules: readonly MockRule[]): void {
+    this.mockRules = cloneMockRules(rules);
+    this.proxy?.setMockRules(this.mockRules);
   }
 
   public clearLogs(): LocalServerStatus {
@@ -665,6 +698,7 @@ export class LocalServer {
         restrictProjectPaths: true,
         headStaticResponses: true,
         rules: [],
+        mockRules: this.mockRules,
         tcpTargets: [{
           id: "local-service",
           name: "local-service",
@@ -1189,8 +1223,16 @@ export class LocalServer {
     });
   }
 
+  /**
+   * 把内部 HttpProxy 的日志转换为本地服务器日志。
+   *
+   * @param entry HttpProxy 产生的请求日志；Mock 命中时会携带 mockRuleId 或 mockRuleName。
+   * Mock 规则直接应答时不会访问上游路由，日志中需要保留该标记便于与真实转发区分。
+   */
   private handleHttpLog(entry: LogEntry): void {
     const action = actionFromParams(entry.requestParams);
+    // 任意一个 Mock 标识存在都代表规则已命中；否则该请求继续进入本地 Action 或上游转发。
+    const mock = entry.mockRuleId !== undefined || entry.mockRuleName !== undefined;
     const request = {
       method: entry.message.split(" ")[0],
       path: entry.requestPath,
@@ -1205,13 +1247,20 @@ export class LocalServer {
       level: entry.level,
       kind: "request",
       message: `${action === undefined ? entry.message : `${entry.message} · Action=${action}`}${statusText}`,
+      ...(mock ? { mock: true } : {}),
+      ...(entry.mockRuleName === undefined ? {} : { mockRuleName: entry.mockRuleName }),
+      ...(entry.mockRuleId === undefined ? {} : { mockRuleId: entry.mockRuleId }),
       protocol: "http",
       ...(action === undefined ? {} : { action }),
       ...(entry.requestPath === undefined ? {} : { requestPath: entry.requestPath }),
+      ...(entry.requestParams === undefined ? {} : { requestParams: entry.requestParams }),
+      ...(entry.responseData === undefined ? {} : { responseData: entry.responseData }),
       ...(entry.statusCode === undefined ? {} : { statusCode: entry.statusCode }),
       ...(entry.durationMs === undefined ? {} : { durationMs: entry.durationMs }),
       json: JSON.stringify({
         source: "local-service",
+        mock,
+        ...(entry.mockRuleName === undefined ? {} : { mockRuleName: entry.mockRuleName }),
         action,
         request,
         ...(response === undefined ? {} : { response }),
@@ -1266,6 +1315,7 @@ export class LocalServer {
       ...(connection.route === undefined ? {} : { route: connection.route }),
       ...(action === undefined ? {} : { action }),
       bytesIn: frame.bytes.length,
+      requestParams: `POST /tzt\n\n${new URLSearchParams(params).toString()}`,
       json: JSON.stringify({
         type: "request",
         protocol: "tzt",
@@ -1280,7 +1330,10 @@ export class LocalServer {
     if (log !== undefined && reqNo !== undefined) this.enqueuePendingTztRequest(connection.id, reqNo, log.id, params);
   }
 
-  /** 上游应答单独解密并生成 response 日志；Reqno 只用于计算耗时，不与请求合并。 */
+  /**
+   * 解密上游应答并优先合并回对应的 TZT 请求日志。
+   * Reqno 能匹配到请求时，请求与应答以一条记录展示；只有无法匹配的应答才单独保留。
+   */
   private async appendTztResponse(connection: MutableLocalServerConnection, frame: TztFrame): Promise<void> {
     const parsed = parseMobileTztHeader(frame.bytes, frame.magic);
     let bodyFields: TztBodyFields | undefined;
@@ -1311,11 +1364,12 @@ export class LocalServer {
     if (Object.keys(bodyParams).length === 0 && parsed?.data !== undefined) params.ReqTag = parsed.data;
 
     let durationMs: number | undefined;
-    let requestParams: Record<string, string> | undefined;
+    let pendingRequest: PendingTztRequest | undefined;
+    let requestLog: LocalServerLogEntry | undefined;
     if (reqNo !== undefined) {
-      const pendingRequest = this.takePendingTztRequest(connection.id, reqNo);
-      requestParams = pendingRequest?.request;
-      const requestLog = pendingRequest === undefined ? undefined : this.logEntries.find((entry) => entry.id === pendingRequest.logId);
+      const matchedRequest = this.takePendingTztRequest(connection.id, reqNo);
+      pendingRequest = matchedRequest;
+      requestLog = matchedRequest === undefined ? undefined : this.logEntries.find((entry) => entry.id === matchedRequest.logId);
       const startedAt = requestLog === undefined ? Number.NaN : Date.parse(requestLog.timestamp);
       if (Number.isFinite(startedAt)) durationMs = Math.max(0, Date.now() - startedAt);
     }
@@ -1326,6 +1380,30 @@ export class LocalServer {
       reqNo === undefined ? undefined : `Reqno=${reqNo}`,
       errorNo === undefined ? undefined : `ErrorNo=${errorNo}`,
     ].filter((value): value is string => value !== undefined).join(" · ");
+
+    if (requestLog !== undefined && reqNo !== undefined) {
+      const responseData = JSON.stringify(params, null, 2);
+      this.updateLogEntry(requestLog, {
+        responseData,
+        ...(durationMs === undefined ? {} : { durationMs }),
+        bytesOut: frame.bytes.length,
+        json: JSON.stringify({
+          type: "exchange",
+          protocol: "tzt",
+          IP: requestLog.remoteAddress ?? `${normalizeRemoteAddress(connection.remoteAddress)}:${connection.remotePort}`,
+          ...(action === undefined ? {} : { Action: action }),
+          Reqno: reqNo,
+          ...(errorNo === undefined ? {} : { ErrorNo: errorNo }),
+          ...(pendingRequest === undefined ? {} : { request: pendingRequest.request }),
+          response: params,
+          ...(durationMs === undefined ? {} : { durationMs }),
+          ...(connection.route === undefined ? {} : { route: connection.route }),
+          connectionId: connection.id,
+        }, null, 2),
+      });
+      return;
+    }
+
     this.appendLog({
       level: "info",
       kind: "response",
@@ -1337,6 +1415,7 @@ export class LocalServer {
       ...(action === undefined ? {} : { action }),
       ...(durationMs === undefined ? {} : { durationMs }),
       bytesOut: frame.bytes.length,
+      responseData: JSON.stringify(params, null, 2),
       json: JSON.stringify({
         type: "response",
         protocol: "tzt",
@@ -1344,7 +1423,6 @@ export class LocalServer {
         ...(action === undefined ? {} : { Action: action }),
         ...(reqNo === undefined ? {} : { Reqno: reqNo }),
         ...(errorNo === undefined ? {} : { ErrorNo: errorNo }),
-        ...(requestParams === undefined ? {} : { request: requestParams }),
         response: params,
         ...(durationMs === undefined ? {} : { durationMs }),
         ...(connection.route === undefined ? {} : { route: connection.route }),
@@ -1409,18 +1487,25 @@ export class LocalServer {
       timestamp: new Date().toISOString(),
       ...entry,
     };
-    const bytes = Buffer.byteLength(record.message, "utf8") + Buffer.byteLength(record.json ?? "", "utf8");
     this.logEntries.push(record);
-    this.logBytes += bytes;
+    this.logBytes += localServerLogEntryBytes(record);
     this.trimLogs();
     return record;
+  }
+
+  /** 更新既有日志并同步维护字节计数；用于把 TZT 应答合并回请求记录。 */
+  private updateLogEntry(record: LocalServerLogEntry, patch: Partial<Omit<LocalServerLogEntry, "id" | "timestamp">>): void {
+    this.logBytes -= localServerLogEntryBytes(record);
+    Object.assign(record, patch);
+    this.logBytes += localServerLogEntryBytes(record);
+    this.trimLogs();
   }
 
   private trimLogs(): void {
     while (this.logEntries.length > MAX_LOCAL_SERVER_LOGS || this.logBytes > MAX_LOCAL_SERVER_LOG_BYTES) {
       const removed = this.logEntries.shift();
       if (removed === undefined) break;
-      this.logBytes -= Buffer.byteLength(removed.message, "utf8") + Buffer.byteLength(removed.json ?? "", "utf8");
+      this.logBytes -= localServerLogEntryBytes(removed);
       for (const [key, requests] of this.pendingTztRequests) {
         const remaining = requests.filter((request) => request.logId !== removed.id);
         if (remaining.length === 0) this.pendingTztRequests.delete(key);

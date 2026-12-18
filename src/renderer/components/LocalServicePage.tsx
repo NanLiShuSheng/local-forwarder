@@ -1,7 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { AppConfig, LocalServerConnection, LocalServerLanAddress, LocalServerLogEntry, LocalServiceStatus } from "../../shared/contracts";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import type { AppConfig, LocalServerConnection, LocalServerLanAddress, LocalServiceStatus, LogEntry } from "../../shared/contracts";
+import { localServerLogToActivityEntry } from "../../shared/local-server-log";
+import { canCreateMockRuleFromLogEntry } from "../../shared/mock-rules";
 import { trackUsage } from "../usage-tracking";
+import { ActivityDetailDialog } from "./ActivityDetailDialog";
+import { LogRowLabel } from "./LogPanel";
 import { WorkspacePageHeader } from "./WorkspacePages";
+import { WorkspaceIcon } from "./WorkspaceChrome";
 import { useToast } from "./ToastProvider";
 
 interface LocalServicePageProps {
@@ -9,16 +14,17 @@ interface LocalServicePageProps {
   active: boolean;
   onSave: (config: AppConfig) => Promise<boolean>;
   onFillJson: (text: string) => void;
+  onQuickMock?: (entry: LogEntry) => void;
 }
 
 type LocalServiceBusy = "start" | "stop" | "directory" | "disconnect" | "clear";
 type SaveState = "idle" | "saving" | "saved" | "error";
-type LogFilter = "all" | "request" | "response";
+type LogFilter = "all" | "request" | "error";
 
 const LOG_FILTERS: Array<{ value: LogFilter; label: string }> = [
   { value: "all", label: "全部" },
   { value: "request", label: "请求" },
-  { value: "response", label: "应答" },
+  { value: "error", label: "错误" },
 ];
 
 interface LocalServerAccessUrl extends LocalServerLanAddress {
@@ -60,16 +66,28 @@ function connectionStateLabel(state: LocalServerConnection["state"]): string {
   return "断开";
 }
 
-function matchesLogFilter(entry: LocalServerLogEntry, filter: LogFilter): boolean {
+function hasResponseData(entry: LogEntry): boolean {
+  return entry.responseData !== undefined && entry.responseData !== "";
+}
+
+function isMockLog(entry: LogEntry): boolean {
+  return entry.mockRuleId !== undefined || entry.mockRuleName !== undefined;
+}
+
+function levelClass(level: LogEntry["level"]): string {
+  if (level === "error") return "error";
+  if (level === "warn") return "warn";
+  if (level === "debug") return "idle";
+  return "info";
+}
+
+function matchesLogFilter(entry: LogEntry, filter: LogFilter): boolean {
   if (filter === "all") return true;
-  return entry.kind === filter;
+  if (filter === "request") return entry.requestPath !== undefined || entry.message.includes("请求");
+  return entry.level === "error" || entry.level === "warn";
 }
 
-function buildLogSearchText(entry: LocalServerLogEntry): string {
-  return [entry.message, entry.requestPath ?? "", entry.remoteAddress ?? "", entry.action ?? "", entry.json ?? ""].join("\n").toLowerCase();
-}
-
-export function LocalServicePage({ config, active, onSave, onFillJson }: LocalServicePageProps) {
+export function LocalServicePage({ config, active, onSave, onFillJson, onQuickMock }: LocalServicePageProps) {
   const { notify, notifyError } = useToast();
   const [enabled, setEnabled] = useState(config.localService?.enabled ?? false);
   const [encryptionDirectory, setEncryptionDirectory] = useState(config.localService?.encryptionDirectory ?? "");
@@ -79,8 +97,7 @@ export function LocalServicePage({ config, active, onSave, onFillJson }: LocalSe
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [logFilter, setLogFilter] = useState<LogFilter>("all");
   const [logQuery, setLogQuery] = useState("");
-  const [jsonVisible, setJsonVisible] = useState(true);
-  const [selectedLogId, setSelectedLogId] = useState<string>();
+  const [detailEntry, setDetailEntry] = useState<LogEntry>();
   const configRef = useRef(config);
   const enabledRef = useRef(enabled);
   const dirtyRef = useRef(false);
@@ -134,16 +151,29 @@ export function LocalServicePage({ config, active, onSave, onFillJson }: LocalSe
       scopeLabel: entry.scope === "wifi" ? "WiFi 网卡" : "本地网卡",
     }));
   }, [server?.lanAddresses, server?.lanInterfaces, server?.port]);
+  const activityLogs = useMemo(() => logs.slice().reverse().map(localServerLogToActivityEntry), [logs]);
   const filteredLogs = useMemo(() => {
     const needle = logQuery.trim().toLowerCase();
-    return [...logs].reverse().filter((entry) => matchesLogFilter(entry, logFilter) && (needle === "" || buildLogSearchText(entry).includes(needle)));
-  }, [logFilter, logQuery, logs]);
-  const selectedLog = logs.find((entry) => entry.id === selectedLogId) ?? filteredLogs[0];
-  const selectedJson = selectedLog?.json ?? (selectedLog === undefined ? "" : JSON.stringify(selectedLog, null, 2));
+    return activityLogs.filter((entry) => {
+      if (!matchesLogFilter(entry, logFilter)) return false;
+      if (needle === "") return true;
+      const searchable = [entry.message, entry.requestPath ?? "", entry.requestParams ?? "", entry.responseData ?? ""].join("\n").toLowerCase();
+      return searchable.includes(needle);
+    });
+  }, [activityLogs, logFilter, logQuery]);
 
+  // TZT 应答会合并回原请求；详情提前打开时同步最新应答，避免一直显示“无应答数据”。
   useEffect(() => {
-    if (selectedLogId !== undefined && !logs.some((entry) => entry.id === selectedLogId)) setSelectedLogId(undefined);
-  }, [logs, selectedLogId]);
+    if (detailEntry === undefined) return;
+    const current = activityLogs.find((entry) => entry.timestamp === detailEntry.timestamp && entry.message === detailEntry.message);
+    if (current === undefined) return;
+    if (current.level === detailEntry.level
+      && current.statusCode === detailEntry.statusCode
+      && current.durationMs === detailEntry.durationMs
+      && current.requestParams === detailEntry.requestParams
+      && current.responseData === detailEntry.responseData) return;
+    setDetailEntry(current);
+  }, [activityLogs, detailEntry]);
 
   const saveInputs = async (): Promise<void> => {
     const revision = ++saveRevisionRef.current;
@@ -283,7 +313,7 @@ export function LocalServicePage({ config, active, onSave, onFillJson }: LocalSe
     setBusy("clear");
     try {
       setStatus(await window.forwarder.clearLocalServiceLogs());
-      setSelectedLogId(undefined);
+      setDetailEntry(undefined);
     } catch (cause) {
       notifyError(cause, "清空本地服务器日志失败");
     } finally {
@@ -375,33 +405,40 @@ export function LocalServicePage({ config, active, onSave, onFillJson }: LocalSe
         </tr>)}</tbody></table></div>}
     </section>
 
-    <section className="lf-panel local-server-logs-panel">
+    <section className="lf-panel lf-simple-table-panel local-server-logs-panel">
       <div className="local-server-panel-head">
-        <div><h2>请求日志 <span className="local-server-live"><i />实时</span></h2><p>匹配的应答会附带请求参数；文件下载请求不显示。</p></div>
+        <div><h2>请求日志 <span className="local-server-live"><i />实时</span></h2><p>与活动页一致：一条记录同时包含请求参数和应答数据；命中 Mock 时会标记 MOCK。</p></div>
         <button type="button" className="lf-text-button" disabled={busy !== undefined || logs.length === 0} onClick={() => void clearLogs()}>清空</button>
       </div>
-      <div className="local-server-log-toolbar">
-        <div className="local-server-log-filters" role="tablist" aria-label="日志类型">{LOG_FILTERS.map((filter) => <button key={filter.value} type="button" role="tab" aria-selected={logFilter === filter.value} className={logFilter === filter.value ? "active" : ""} onClick={() => setLogFilter(filter.value)}>{filter.label}</button>)}</div>
-        <input className="local-server-log-search" aria-label="搜索本地服务器日志" placeholder="搜索 Action、IP、关键字" value={logQuery} onChange={(event) => setLogQuery(event.target.value)} />
-        <label className="local-server-json-toggle"><input type="checkbox" checked={jsonVisible} onChange={(event) => setJsonVisible(event.target.checked)} />JSON 可视化</label>
+      <div className="lf-simple-toolbar">
+        <label className="lf-search-control"><WorkspaceIcon name="search" className="lf-icon" /><input className="lf-search-input" type="search" aria-label="搜索本地服务器日志" placeholder="搜索路径、Action、IP 或消息" value={logQuery} onChange={(event) => setLogQuery(event.target.value)} /></label>
+        <div className="lf-filter-chips">{LOG_FILTERS.map((filter) => <button key={filter.value} className={`lf-chip ${logFilter === filter.value ? "active" : ""}`} type="button" onClick={() => setLogFilter(filter.value)}>{filter.label}</button>)}</div>
+        <div className="lf-toolbar-spacer" />
+        <span className="lf-faint lf-small">最近 {filteredLogs.length} 条</span>
       </div>
-      <div className={`local-server-log-workspace ${jsonVisible ? "with-json" : ""}`}>
-        <div className="local-server-log-list">
-          {filteredLogs.length === 0
-            ? <div className="local-server-empty compact"><strong>暂无日志</strong><span>启动服务并让手机发起请求后，请求与应答会显示在这里。</span></div>
-            : filteredLogs.map((entry) => <button key={entry.id} type="button" className={`local-server-log-row ${selectedLog?.id === entry.id ? "selected" : ""}`} onClick={() => setSelectedLogId(entry.id)}>
-              <time>{formatClock(entry.timestamp)}</time>
-              <span className={`local-server-log-level ${entry.kind}`}>{entry.kind === "response" ? "应答" : "请求"}</span>
-              <span className="local-server-log-message"><strong>{entry.message}</strong><small>{[entry.action === undefined ? undefined : `Action=${entry.action}`, entry.remoteAddress, entry.durationMs === undefined ? undefined : formatDuration(entry.durationMs)].filter(Boolean).join(" · ")}</small></span>
-              <span className="local-server-log-chevron" aria-hidden="true">›</span>
-            </button>)}
-        </div>
-        {jsonVisible && <aside className="local-server-json-preview">
-          <div className="local-server-json-head"><div><strong>JSON 预览</strong><span>{selectedLog === undefined ? "选择一条日志查看 JSON" : `${selectedLog.kind.toUpperCase()} · ${formatClock(selectedLog.timestamp)}`}</span></div><button type="button" className="secondary-button small" disabled={selectedLog === undefined || selectedJson === ""} onClick={() => { if (selectedLog !== undefined) onFillJson(selectedJson); }}>在 JSON 可视化中打开</button></div>
-          <pre>{selectedJson || "暂无日志"}</pre>
-          {selectedLog !== undefined && <div className="local-server-json-foot"><span>{selectedLog.statusCode === undefined ? "—" : `HTTP ${selectedLog.statusCode}`}</span><span>{formatDuration(selectedLog.durationMs)}</span><span>{selectedLog.route ?? "—"}</span></div>}
-        </aside>}
-      </div>
+      <div className="lf-table-wrap"><table className="lf-data-table lf-activity-table"><colgroup><col className="lf-act-col-time" /><col className="lf-act-col-level" /><col className="lf-act-col-event" /><col className="lf-act-col-status" /><col className="lf-act-col-duration" /><col className="lf-act-col-actions" /></colgroup><thead><tr><th>时间</th><th>级别</th><th>事件</th><th>状态</th><th>耗时</th><th>操作</th></tr></thead><tbody>
+        {filteredLogs.length === 0 ? <tr><td colSpan={6}><div className="lf-table-empty">暂无日志。启动服务并让手机发起请求后，请求与应答会合并显示在这里。</div></td></tr> : filteredLogs.map((entry, index) => {
+          const mock = isMockLog(entry);
+          const openDetails = () => setDetailEntry(entry);
+          const handleKeyDown = (event: KeyboardEvent<HTMLTableRowElement>) => {
+            if (event.target !== event.currentTarget) return;
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              openDetails();
+            }
+          };
+          return <tr key={`${entry.timestamp}-${index}`} className="lf-activity-row" tabIndex={0} title="点击查看详情" onClick={openDetails} onKeyDown={handleKeyDown}><td className="lf-cell-mono lf-act-time">{formatClock(entry.timestamp)}</td><td className="lf-act-level"><span className={`lf-status-badge ${mock ? "mock" : levelClass(entry.level)}`} title={mock ? entry.mockRuleName === undefined ? "命中 Mock" : `命中 ${entry.mockRuleName}` : undefined}>{mock ? "MOCK" : entry.level.toUpperCase()}</span></td><td className="lf-act-event"><div className="lf-activity-event"><span className="lf-activity-event-text" title={entry.message}><LogRowLabel message={entry.message} requestParams={entry.requestParams} hideMethod /></span></div></td><td className="lf-cell-mono lf-act-status" title={entry.statusCode === undefined ? "无状态码" : `HTTP ${entry.statusCode}`}>{entry.statusCode ?? "—"}</td><td className="lf-cell-mono lf-act-duration">{entry.durationMs === undefined ? "—" : `${entry.durationMs} ms`}</td><td className="lf-act-actions" onClick={(event) => event.stopPropagation()}><div className="lf-row-actions">{hasResponseData(entry) && <button className="lf-text-button" type="button" onClick={() => onFillJson(entry.responseData!)}>JSON 可视化</button>}{canCreateMockRuleFromLogEntry(entry) && onQuickMock !== undefined && <button className="lf-text-button" type="button" onClick={() => onQuickMock(entry)}>快速 Mock</button>}{!hasResponseData(entry) && !(canCreateMockRuleFromLogEntry(entry) && onQuickMock !== undefined) && <span className="lf-faint">—</span>}</div></td></tr>;
+        })}
+      </tbody></table></div>
     </section>
+
+    {detailEntry !== undefined && <ActivityDetailDialog
+      entry={detailEntry}
+      entries={filteredLogs}
+      onClose={() => setDetailEntry(undefined)}
+      onNavigate={setDetailEntry}
+      onFillJson={(text) => { setDetailEntry(undefined); onFillJson(text); }}
+      onQuickMock={onQuickMock === undefined ? undefined : (entry) => { setDetailEntry(undefined); onQuickMock(entry); }}
+    />}
   </section>;
 }

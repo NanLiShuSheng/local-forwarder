@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import type { AppConfig, CopyMockRulesResult, LogEntry, MockRule, MockRuleMethod, MockTestRequest, MockTestResponse, ProxyInstanceSummary, RuntimeStatus } from "../../shared/contracts";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { AppConfig, CopyMockRulesResult, MockRule, MockRuleMethod, ProxyInstanceSummary, RuntimeStatus } from "../../shared/contracts";
+import { countJsonTreeNode } from "../../shared/json-tree-editor";
 import {
   MAX_MOCK_DELAY_MS,
   MAX_MOCK_REQUEST_PARAMS_BYTES,
@@ -12,7 +13,6 @@ import {
   isJsonText,
   isReqxmlMockPath,
   isReservedMockPath,
-  mockRequestMethodForLog,
   syncMockRuleReqxmlMatch,
 } from "../../shared/mock-rules";
 import { getMockRulesValidationError } from "../../shared/validation";
@@ -21,6 +21,8 @@ import { trackUsage } from "../usage-tracking";
 import type { WorkspaceRoute } from "../workspace-navigation";
 import { H5Select } from "./H5Select";
 import { CopyMockDialog } from "./CopyMockDialog";
+import { MockJsonTreeEditorDialog } from "./MockJsonTreeEditorDialog";
+import { MockPayloadEditorDialog } from "./MockPayloadEditorDialog";
 import { QuickMockDialog } from "./QuickMockDialog";
 import { useToast } from "./ToastProvider";
 import { WorkspaceIcon } from "./WorkspaceChrome";
@@ -32,21 +34,15 @@ interface MockPageProps {
   instanceId: string;
   instanceName: string;
   instances: ProxyInstanceSummary[];
-  logs: LogEntry[];
   focusRuleId?: string;
   onFocusHandled?: () => void;
   onSaveConfig: (config: AppConfig) => Promise<boolean>;
   onCopyMockRules: (sourceInstanceId: string, targetInstanceIds: string[]) => Promise<CopyMockRulesResult>;
-  onTestMock: (request: MockTestRequest) => Promise<MockTestResponse>;
-  onFillJson: (text: string) => void;
   onNavigate: (route: WorkspaceRoute) => void;
-  onFocusLog: (entry: LogEntry) => void;
 }
 
 const methodOptions = MOCK_METHODS;
-const testableMethods = methodOptions.filter((method): method is Exclude<MockRuleMethod, "*"> => method !== "*");
 const methodSelectOptions = methodOptions.map((method) => ({ value: method, label: method === "*" ? "全部方法" : method }));
-const testableMethodSelectOptions = testableMethods.map((method) => ({ value: method, label: method }));
 
 function newRuleId(): string {
   return `mock-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`}`;
@@ -106,58 +102,63 @@ function rulesSignature(rules: readonly MockRule[] | undefined): string {
   return JSON.stringify(rules ?? []);
 }
 
-function formatClock(timestamp: string): string {
-  const date = new Date(timestamp);
-  return Number.isNaN(date.getTime()) ? timestamp : date.toLocaleTimeString("zh-CN", { hour12: false });
-}
-
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-export interface MockBodyMatch {
-  start: number;
-  end: number;
-}
-
-export function findMockBodyMatches(body: string, query: string): MockBodyMatch[] {
-  const needle = query.trim();
-  if (needle === "") return [];
-  const haystack = body.toLocaleLowerCase();
-  const normalizedNeedle = needle.toLocaleLowerCase();
-  const matches: MockBodyMatch[] = [];
-  let offset = 0;
-  while (matches.length < 500) {
-    const start = haystack.indexOf(normalizedNeedle, offset);
-    if (start < 0) break;
-    matches.push({ start, end: start + needle.length });
-    offset = start + Math.max(1, needle.length);
-  }
-  return matches;
-}
-
-function scrollTextareaSelectionIntoView(editor: HTMLTextAreaElement, source: string, start: number): void {
-  const beforeMatch = source.slice(0, start);
-  const previousLines = beforeMatch.split("\n").length - 1;
-  const lineStart = beforeMatch.lastIndexOf("\n") + 1;
-  const linePrefix = beforeMatch.slice(lineStart).replace(/\t/g, "  ");
-  const style = getComputedStyle(editor);
-  const lineHeight = Number.parseFloat(style.lineHeight) || 20;
-  const fontSize = Number.parseFloat(style.fontSize) || 12;
-  let prefixWidth = linePrefix.length * fontSize * 0.6;
-  const context = document.createElement("canvas").getContext("2d");
-  if (context !== null) {
-    context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-    prefixWidth = context.measureText(linePrefix).width;
-  }
-  editor.scrollTop = Math.max(0, previousLines * lineHeight - editor.clientHeight / 2);
-  editor.scrollLeft = Math.max(0, prefixWidth - editor.clientWidth * 0.4);
-}
-
 function utf8ByteLength(value: string): number {
   return new TextEncoder().encode(value).length;
+}
+
+/** 截断只读预览，避免超长 Mock 数据把页面撑开。 */
+function truncateMockPayloadPreview(value: string, maximumCharacters = 520): string {
+  const trimmed = value.trim();
+  return trimmed.length <= maximumCharacters ? trimmed : `${trimmed.slice(0, maximumCharacters)}…`;
+}
+
+export interface MockPayloadSummary {
+  preview: string;
+  meta: string;
+  empty: boolean;
+}
+
+/** 生成请求入参只读摘要，外层页面不再直接渲染可编辑 textarea。 */
+export function summarizeMockRequestParams(value: string | undefined): MockPayloadSummary {
+  const formatted = formatMockRequestParams(value);
+  const compact = compactMockRequestParams(value);
+  if (compact.trim() === "") return { preview: "未设置请求入参", meta: "0 个参数 · 0 B", empty: true };
+  const bytes = utf8ByteLength(compact);
+  if (isJsonText(compact)) {
+    try {
+      const parsed: unknown = JSON.parse(compact);
+      const count = Array.isArray(parsed) ? parsed.length : typeof parsed === "object" && parsed !== null ? Object.keys(parsed).length : 1;
+      const kind = Array.isArray(parsed) ? "数组" : typeof parsed === "object" && parsed !== null ? "对象" : "值";
+      return { preview: truncateMockPayloadPreview(formatMockBodyForEditing(compact)), meta: `JSON ${kind} · ${count} 个顶层字段 · ${formatBytes(bytes)}`, empty: false };
+    } catch {
+      // JSON 已通过 isJsonText 校验，这里只保留异常情况下的文本摘要。
+    }
+  }
+  const count = compact.split(/[&\n]+/).map((part) => part.trim()).filter((part) => part !== "").length;
+  return { preview: truncateMockPayloadPreview(formatted), meta: `${count} 个参数 · ${formatBytes(bytes)}`, empty: false };
+}
+
+/** 生成应答数据只读摘要，JSON 显示节点量，纯文本显示行数与大小。 */
+export function summarizeMockResponseBody(body: string): MockPayloadSummary {
+  if (body.trim() === "") return { preview: "空应答", meta: "0 B", empty: true };
+  const bytes = utf8ByteLength(body);
+  if (isJsonText(body)) {
+    try {
+      const parsed: unknown = JSON.parse(body);
+      const nodes = countJsonTreeNode(parsed as Parameters<typeof countJsonTreeNode>[0]);
+      const kind = Array.isArray(parsed) ? "数组" : typeof parsed === "object" && parsed !== null ? "对象" : "值";
+      return { preview: truncateMockPayloadPreview(formatMockBodyForEditing(body)), meta: `JSON ${kind} · ${nodes} 个节点 · ${formatBytes(bytes)}`, empty: false };
+    } catch {
+      // JSON 已通过 isJsonText 校验，这里只保留异常情况下的文本摘要。
+    }
+  }
+  return { preview: truncateMockPayloadPreview(body), meta: `纯文本 · ${body.split(/\r?\n/).length} 行 · ${formatBytes(bytes)}`, empty: false };
 }
 
 function methodClass(method: MockRuleMethod): string {
@@ -184,7 +185,7 @@ function NumberInput({ value, min, max, label, suffix, onCommit }: { value: numb
   return <label className="lf-mock-field"><span>{label}</span><div className="lf-mock-number"><input aria-label={label} inputMode="numeric" value={text} onChange={(event) => setText(event.target.value)} onBlur={commit} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />{suffix !== undefined && <small>{suffix}</small>}</div></label>;
 }
 
-export function MockPage({ config, status, instanceId, instanceName, instances, logs, focusRuleId, onFocusHandled, onSaveConfig, onCopyMockRules, onTestMock, onFillJson, onNavigate, onFocusLog }: MockPageProps) {
+export function MockPage({ config, status, instanceId, instanceName, instances, focusRuleId, onFocusHandled, onSaveConfig, onCopyMockRules, onNavigate }: MockPageProps) {
   const { notify, notifyError } = useToast();
   const persistedRules = useMemo(() => config.mockRules ?? [], [config.mockRules]);
   const persistedSignature = useMemo(() => rulesSignature(persistedRules), [persistedRules]);
@@ -195,16 +196,10 @@ export function MockPage({ config, status, instanceId, instanceName, instances, 
   const [saving, setSaving] = useState(false);
   const [newMockRule, setNewMockRule] = useState<MockRule>();
   const [copyDialogOpen, setCopyDialogOpen] = useState(false);
-  const [testPath, setTestPath] = useState(persistedRules[0]?.match ?? "/api/new");
-  const [testMethod, setTestMethod] = useState<Exclude<MockRuleMethod, "*">>(persistedRules[0]?.method === "*" ? "GET" : persistedRules[0]?.method ?? "GET");
-  const [testBody, setTestBody] = useState("");
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<MockTestResponse | undefined>();
-  const [bodySearch, setBodySearch] = useState("");
-  const [bodyMatchIndex, setBodyMatchIndex] = useState(0);
+  const [requestEditorOpen, setRequestEditorOpen] = useState(false);
+  const [responseEditorOpen, setResponseEditorOpen] = useState(false);
   const dirtyRef = useRef(false);
   const signatureRef = useRef(persistedSignature);
-  const bodyEditorRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     if (signatureRef.current === persistedSignature) return;
@@ -227,10 +222,6 @@ export function MockPage({ config, status, instanceId, instanceName, instances, 
 
   const selected = rules.find((rule) => rule.id === selectedId) ?? rules[0];
   const selectedIndex = selected === undefined ? -1 : rules.findIndex((rule) => rule.id === selected.id);
-  const initialEditorBody = useMemo(() => selected === undefined ? "" : formatMockBodyForEditing(selected.body), [selected?.body]);
-  const [bodyDraft, setBodyDraft] = useState(initialEditorBody);
-  const [bodyAutoFormatted, setBodyAutoFormatted] = useState(selected !== undefined && initialEditorBody !== selected.body);
-  const bodySyncRef = useRef<{ id: string; body: string } | undefined>(selected === undefined ? undefined : { id: selected.id, body: selected.body });
   const activeCount = rules.filter((rule) => rule.enabled).length;
   const otherInstances = useMemo(() => instances.filter((instance) => instance.id !== instanceId), [instanceId, instances]);
   const visibleRules = useMemo(() => {
@@ -238,50 +229,20 @@ export function MockPage({ config, status, instanceId, instanceName, instances, 
     if (normalized === "") return rules;
     return rules.filter((rule) => `${rule.name} ${rule.method} ${rule.match} ${rule.reqxmlAction ?? ""} ${rule.reqxmlServiceId ?? ""} ${rule.status}`.toLocaleLowerCase().includes(normalized));
   }, [query, rules]);
-  const recentHits = useMemo(() => logs.filter((entry) => entry.mockRuleId !== undefined)
-    .filter((entry) => selected === undefined || entry.mockRuleId === selected.id)
-    .slice()
-    .reverse()
-    .slice(0, 6), [logs, selected]);
-  const jsonValid = selected === undefined || bodyDraft === "" || isJsonText(bodyDraft);
   const reservedPath = selected !== undefined && isReservedMockPath(selected.match);
   const reqxmlMatch = selected !== undefined && isReqxmlMockPath(selected.match);
-  const bodyMatches = useMemo(() => selected === undefined ? [] : findMockBodyMatches(bodyDraft, bodySearch), [bodyDraft, bodySearch]);
-  const activeBodyMatchIndex = bodyMatches.length === 0 ? -1 : Math.min(bodyMatchIndex, bodyMatches.length - 1);
-  const activeBodyMatch = bodyMatches[activeBodyMatchIndex];
-  const activeBodyMatchLine = activeBodyMatch === undefined ? 0 : bodyDraft.slice(0, activeBodyMatch.start).split("\n").length;
+  const requestSummary = summarizeMockRequestParams(selected?.requestParams);
+  const responseSummary = summarizeMockResponseBody(selected?.body ?? "");
+  const responseIsJson = selected !== undefined && isJsonText(selected.body);
 
   useEffect(() => {
-    if (selected === undefined) return;
-    setTestMethod(selected.method === "*" ? "GET" : selected.method);
-    setTestPath(selected.match);
-    setTestBody(mockTestBodyForRule(selected));
-    setTestResult(undefined);
-  }, [selected?.id, selected?.method, selected?.match, selected?.reqxmlAction, selected?.reqxmlServiceId]);
-
-  useEffect(() => {
-    setBodySearch("");
-    setBodyMatchIndex(0);
+    setRequestEditorOpen(false);
+    setResponseEditorOpen(false);
   }, [selected?.id]);
-
-  useEffect(() => {
-    if (selected === undefined) {
-      bodySyncRef.current = undefined;
-      setBodyDraft("");
-      setBodyAutoFormatted(false);
-      return;
-    }
-    if (bodySyncRef.current?.id === selected.id && bodySyncRef.current.body === selected.body) return;
-    bodySyncRef.current = { id: selected.id, body: selected.body };
-    const nextBody = formatMockBodyForEditing(selected.body);
-    setBodyDraft(nextBody);
-    setBodyAutoFormatted(nextBody !== selected.body);
-  }, [selected?.id, selected?.body]);
 
   const markDirty = () => {
     dirtyRef.current = true;
     setDirty(true);
-    setTestResult(undefined);
   };
 
   const updateRule = (id: string, update: (rule: MockRule) => MockRule) => {
@@ -318,16 +279,9 @@ export function MockPage({ config, status, instanceId, instanceName, instances, 
   };
 
   const saveDraft = async () => {
-    const nextRules = selected === undefined
-      ? rules
-      : rules.map((rule) => rule.id === selected.id ? { ...rule, body: bodyDraft } : rule);
-    const saved = await saveRules(nextRules);
+    const saved = await saveRules(rules);
     trackUsage("mock_save", saved ? "success" : "failure");
-    if (!saved) return false;
-    setRules(nextRules);
-    if (selected !== undefined) bodySyncRef.current = { id: selected.id, body: bodyDraft };
-    setBodyAutoFormatted(false);
-    return true;
+    return saved;
   };
 
   const copyRulesToEnvironments = async (targetIds: string[]): Promise<CopyMockRulesResult> => {
@@ -453,85 +407,18 @@ export function MockPage({ config, status, instanceId, instanceName, instances, 
     updateSelected({ headers });
   };
 
-  const formatBody = () => {
+  const applyRequestParams = (value: string) => {
     if (selected === undefined) return;
-    if (bodyDraft.trim() === "") return;
-    try {
-      const formatted = JSON.stringify(JSON.parse(bodyDraft), null, 2);
-      bodySyncRef.current = { id: selected.id, body: formatted };
-      setBodyDraft(formatted);
-      setBodyAutoFormatted(false);
-      updateSelected({ body: formatted });
-    } catch {
-      notifyError("响应体不是有效 JSON", "无法格式化");
-    }
+    if (value !== (selected.requestParams ?? "")) updateSelected({ requestParams: value });
+    setRequestEditorOpen(false);
+    notify({ kind: "success", message: "已应用入参修改，点击“保存规则”后持久化" });
   };
 
-  const updateBodyDraft = (value: string) => {
+  const applyResponseBody = (value: string) => {
     if (selected === undefined) return;
-    bodySyncRef.current = { id: selected.id, body: value };
-    setBodyDraft(value);
-    setBodyAutoFormatted(false);
-    updateSelected({ body: value });
-  };
-
-  const selectBodyMatchInEditor = (match: MockBodyMatch) => {
-    const editor = bodyEditorRef.current;
-    if (editor === null) return;
-    editor.setSelectionRange(match.start, match.end);
-    scrollTextareaSelectionIntoView(editor, bodyDraft, match.start);
-  };
-
-  const updateBodySearch = (value: string) => {
-    setBodySearch(value);
-    setBodyMatchIndex(0);
-    const firstMatch = findMockBodyMatches(bodyDraft, value)[0];
-    if (firstMatch !== undefined) selectBodyMatchInEditor(firstMatch);
-  };
-
-  const handleBodyEditorKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== "Tab") return;
-    event.preventDefault();
-    const editor = event.currentTarget;
-    const start = editor.selectionStart;
-    const end = editor.selectionEnd;
-    updateBodyDraft(`${bodyDraft.slice(0, start)}  ${bodyDraft.slice(end)}`);
-    requestAnimationFrame(() => editor.setSelectionRange(start + 2, start + 2));
-  };
-
-  const jumpToBodyMatch = (nextIndex: number) => {
-    if (selected === undefined || bodyMatches.length === 0) return;
-    const normalizedIndex = (nextIndex + bodyMatches.length) % bodyMatches.length;
-    const match = bodyMatches[normalizedIndex];
-    const editor = bodyEditorRef.current;
-    if (match === undefined || editor === null) return;
-    setBodyMatchIndex(normalizedIndex);
-    editor.focus();
-    selectBodyMatchInEditor(match);
-  };
-
-  const testRule = async () => {
-    if (selected === undefined) return;
-    if ((dirty || dirtyRef.current) && !await saveDraft()) return;
-    if (isReservedMockPath(testPath)) {
-      trackUsage("mock_test", "failure");
-      notifyError("该路径由 Local Forwarder 内置接口占用，无法作为 Mock", "测试路径无效");
-      return;
-    }
-    setTesting(true);
-    setTestResult(undefined);
-    try {
-      const result = await onTestMock({ method: testMethod, path: testPath, ...(testBody === "" ? {} : { body: testBody }) });
-      setTestResult(result);
-      trackUsage("mock_test", result.ok ? "success" : "failure");
-      if (!result.ok) notifyError(result.error ?? "测试请求失败", "Mock 测试失败");
-      else if (!result.hitMock) notify({ kind: "warning", message: "请求没有命中 Mock，返回的是后续转发结果" });
-    } catch (error) {
-      trackUsage("mock_test", "failure");
-      notifyError(error, "Mock 测试失败");
-    } finally {
-      setTesting(false);
-    }
+    if (value !== selected.body) updateSelected({ body: value });
+    setResponseEditorOpen(false);
+    notify({ kind: "success", message: "已应用应答修改，点击“保存规则”后持久化" });
   };
 
   return <section className="lf-view-body lf-mock-view">
@@ -563,7 +450,7 @@ export function MockPage({ config, status, instanceId, instanceName, instances, 
             </div>;
           })}
         </div>
-        <div className="lf-mock-panel-foot"><span className={`lf-status-dot ${status.state === "running" ? "running" : "stopped"}`} />{status.state === "running" ? `监听中 · ${config.server.bindHost}:${config.server.port}` : "代理未运行，规则可保存但不能测试"}</div>
+        <div className="lf-mock-panel-foot"><span className={`lf-status-dot ${status.state === "running" ? "running" : "stopped"}`} />{status.state === "running" ? `监听中 · ${config.server.bindHost}:${config.server.port}` : "代理未运行，规则仍可保存并实时生效"}</div>
       </section>
 
       <section className="lf-panel lf-mock-editor">
@@ -581,9 +468,18 @@ export function MockPage({ config, status, instanceId, instanceName, instances, 
               <label className="lf-mock-field"><span>匹配方式</span><H5Select className="h5-select-wide" size="md" ariaLabel="Mock 匹配方式" value={selected.matchType ?? "exact"} options={[{ value: "exact", label: "完全匹配" }, { value: "prefix", label: "前缀匹配" }]} onChange={(matchType) => updateSelected({ matchType })} /></label>
             </div>
             {(reservedPath || !selected.match.startsWith("/")) && <p className="lf-mock-inline-warning">路径必须以 / 开头，且不能占用 /reqlocal、/login 等内置接口。</p>}
-            <div className="lf-mock-body-head"><div><strong>请求入参</strong><span>每行一个参数 · {formatBytes(utf8ByteLength(selected.requestParams ?? ""))}</span></div><div><span>用于保存和规则测试</span><button className="lf-text-button" type="button" disabled={(selected.requestParams ?? "").trim() === ""} onClick={() => updateSelected({ requestParams: formatMockRequestParams(selected.requestParams) })}>格式化</button></div></div>
-            <textarea aria-label="Mock 请求入参" className="lf-mock-request-input" placeholder={reqxmlMatch ? "例如 action=187&usercode=10076892" : "请求体（可选）"} value={selected.requestParams ?? ""} spellCheck={false} onChange={(event) => updateSelected({ requestParams: event.target.value })} />
-            <p className="lf-mock-inline-hint">{reqxmlMatch ? "action / serviceId 会自动从请求入参中提取并用于匹配；全部不填表示匹配 /reqxml。" : "请求入参用于保存和规则测试。"}</p>
+            <div className={`lf-mock-payload-card${requestSummary.empty ? " empty" : ""}`}>
+              <div className="lf-mock-payload-card-head">
+                <div className="lf-mock-payload-card-title"><span className="lf-mock-payload-kind">入参</span><div><strong>请求入参</strong><span>{requestSummary.meta}</span></div></div>
+                <button className="lf-btn small" type="button" onClick={() => setRequestEditorOpen(true)}>编辑入参</button>
+              </div>
+              <pre className={`lf-mock-payload-preview${requestSummary.empty ? " empty" : ""}`}>{requestSummary.preview}</pre>
+              <div className="lf-mock-payload-foot">{reqxmlMatch ? <>
+                <span>action <code>{selected.reqxmlAction ?? "未设置"}</code></span>
+                <span>serviceId <code>{selected.reqxmlServiceId ?? "未设置"}</code></span>
+                <small>未设置的身份字段不参与匹配</small>
+              </> : <span>请求现场只用于保存与回放，不参与路径匹配</span>}</div>
+            </div>
             {utf8ByteLength(selected.requestParams ?? "") > MAX_MOCK_REQUEST_PARAMS_BYTES && <p className="lf-mock-inline-warning">请求参数超过 16 KB，保存会被拒绝。</p>}
 
             <div className="lf-mock-section-label"><span>返回响应</span><small>命中后直接返回本地数据</small></div>
@@ -593,16 +489,15 @@ export function MockPage({ config, status, instanceId, instanceName, instances, 
               <label className="lf-mock-field lf-mock-content-type"><span>Content-Type</span><input className="lf-mono" value={contentTypeFor(selected)} onChange={(event) => setContentType(event.target.value)} /></label>
             </div>
 
-            <div className="lf-mock-body-head"><div><strong>响应体</strong><span className={jsonValid ? "valid" : "invalid"}>{bodyDraft === "" ? "空响应" : jsonValid ? "JSON 有效" : "JSON 格式错误"}</span>{bodyAutoFormatted && <span className="auto">已自动美化显示</span>}</div><div><span>{formatBytes(utf8ByteLength(selected.body))}</span><button className="lf-text-button" type="button" disabled={!jsonValid} onClick={formatBody}>格式化</button></div></div>
-            <div className="lf-mock-body-search">
-              <WorkspaceIcon name="search" className="lf-icon lf-icon-sm" />
-              <input aria-label="搜索响应体" placeholder="搜索字段值" value={bodySearch} onChange={(event) => updateBodySearch(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); jumpToBodyMatch(activeBodyMatchIndex + (event.shiftKey ? -1 : 1)); } }} />
-              <span className={bodySearch.trim() !== "" && bodyMatches.length === 0 ? "empty" : ""}>{bodySearch.trim() === "" ? "查找字段值" : bodyMatches.length === 0 ? "无匹配" : `${activeBodyMatchLine} 行 · ${activeBodyMatchIndex + 1}/${bodyMatches.length}`}</span>
-              <button type="button" aria-label="上一个响应体匹配" disabled={bodyMatches.length === 0} onClick={() => jumpToBodyMatch(activeBodyMatchIndex - 1)}>↑</button>
-              <button type="button" aria-label="下一个响应体匹配" disabled={bodyMatches.length === 0} onClick={() => jumpToBodyMatch(activeBodyMatchIndex + 1)}>↓</button>
+            <div className={`lf-mock-payload-card${responseSummary.empty ? " empty" : ""}`}>
+              <div className="lf-mock-payload-card-head">
+                <div className="lf-mock-payload-card-title"><span className="lf-mock-payload-kind">应答</span><div><strong>应答数据</strong><span>{responseSummary.meta}</span></div></div>
+                <button className="lf-btn small" type="button" onClick={() => setResponseEditorOpen(true)}>编辑应答</button>
+              </div>
+              <pre className={`lf-mock-payload-preview${responseSummary.empty ? " empty" : ""}`}>{responseSummary.preview}</pre>
+              <div className="lf-mock-payload-foot"><span>{responseIsJson ? "JSON 应答将在弹窗中提供树形编辑与源码编辑" : "纯文本应答将在弹窗中按原文编辑"}</span></div>
             </div>
-            <textarea ref={bodyEditorRef} className="lf-mock-body-editor" aria-label="Mock 响应体" spellCheck={false} value={bodyDraft} onChange={(event) => updateBodyDraft(event.target.value)} onKeyDown={handleBodyEditorKeyDown} />
-            {utf8ByteLength(bodyDraft) > MAX_MOCK_RESPONSE_BODY_BYTES && <p className="lf-mock-inline-warning">响应体超过 256 KB，保存会被拒绝。</p>}
+            {utf8ByteLength(selected.body) > MAX_MOCK_RESPONSE_BODY_BYTES && <p className="lf-mock-inline-warning">应答数据超过 256 KB，保存会被拒绝。</p>}
 
             <details className="lf-mock-headers">
               <summary><span>响应头</span><small>{Object.keys(selected.headers).length} 个自定义头</small></summary>
@@ -616,26 +511,32 @@ export function MockPage({ config, status, instanceId, instanceName, instances, 
         </>}
       </section>
 
-      <aside className="lf-mock-side">
-        <section className="lf-panel lf-mock-test-card">
-          <div className="lf-mock-panel-head"><div><h2>规则测试</h2><span>通过本机代理真实发送</span></div><span className={`lf-status-dot ${status.state === "running" ? "running" : "stopped"}`} /></div>
-          <div className="lf-mock-test-form">
-            <div className="lf-mock-test-line"><H5Select className="h5-select-test-method" ariaLabel="测试方法" value={testMethod} options={testableMethodSelectOptions} onChange={setTestMethod} /><input aria-label="测试路径" className="lf-mono" value={testPath} onChange={(event) => setTestPath(event.target.value)} /></div>
-            <input aria-label="测试请求体" className="lf-mono" placeholder={isReqxmlMockPath(testPath) ? "例如 action=187&serviceId=..." : "请求体（可选）"} value={testBody} onChange={(event) => setTestBody(event.target.value)} />
-            <button className="lf-btn primary" type="button" disabled={selected === undefined || testing || status.state !== "running"} onClick={() => void testRule()}>{testing ? "请求中…" : "发送测试"}</button>
-          </div>
-          {status.state !== "running" && <p className="lf-mock-test-hint">启动当前环境的代理后即可测试。</p>}
-          {testResult !== undefined && (testResult.ok ? <div className={`lf-mock-test-result ${testResult.hitMock ? "hit" : "miss"}`}><div className="lf-mock-test-result-head"><div><strong>{testResult.statusCode} {testResult.statusMessage}</strong><span>{testResult.durationMs} ms{testResult.hitMock ? "" : " · 未命中"}</span></div><button className="lf-text-button" type="button" disabled={testResult.body === undefined || testResult.body === ""} onClick={() => onFillJson(testResult.body ?? "")}>JSON 可视化</button></div><pre>{testResult.body?.slice(0, 1200) ?? "无响应体"}</pre></div> : <p className="lf-mock-inline-warning">{testResult.error}</p>)}
-        </section>
-
-        <section className="lf-panel lf-mock-hits-card">
-          <div className="lf-mock-panel-head"><div><h2>最近命中</h2><span>{selected === undefined ? "全部规则" : selected.name}</span></div><button className="lf-text-button" type="button" onClick={() => onNavigate("activity")}>活动日志</button></div>
-          {recentHits.length === 0 ? <div className="lf-mock-hits-empty">暂无命中记录。请求经过当前代理并命中规则后会显示在这里。</div> : <div className="lf-mock-hit-list">{recentHits.map((entry, index) => <button className="lf-mock-hit-row" type="button" key={`${entry.timestamp}-${index}`} title="在活动中定位这条记录" aria-label={`在活动中定位 ${formatClock(entry.timestamp)} ${entry.requestPath ?? entry.message}`} onClick={() => onFocusLog(entry)}><time>{formatClock(entry.timestamp)}</time><span className={methodClass(mockRequestMethodForLog(entry))}>{mockRequestMethodForLog(entry)}</span><code>{entry.requestPath}</code><span className="lf-mock-hit-tail"><b>{entry.statusCode}</b><span aria-hidden="true">›</span></span></button>)}</div>}
-        </section>
-
-        <section className="lf-mock-tip"><span className="lf-mock-tip-icon"><WorkspaceIcon name="history" /></span><div><strong>从真实响应开始</strong><p>在活动日志中选择带应答的请求，点击“保存为 Mock”即可保留状态码和响应体。</p><button type="button" onClick={() => onNavigate("activity")}>打开活动日志 →</button></div></section>
-      </aside>
     </div>
+    {requestEditorOpen && selected !== undefined && <MockPayloadEditorDialog
+      kind="request"
+      title={selected.name}
+      subtitle={`${selected.method} ${selected.match}`}
+      value={selected.requestParams ?? ""}
+      maxBytes={MAX_MOCK_REQUEST_PARAMS_BYTES}
+      reqxmlMatch={reqxmlMatch}
+      onClose={() => setRequestEditorOpen(false)}
+      onApply={applyRequestParams}
+    />}
+    {responseEditorOpen && selected !== undefined && (responseIsJson ? <MockJsonTreeEditorDialog
+      title={selected.name}
+      subtitle={`${selected.method} ${selected.match}`}
+      body={selected.body}
+      onClose={() => setResponseEditorOpen(false)}
+      onApply={applyResponseBody}
+    /> : <MockPayloadEditorDialog
+      kind="response"
+      title={selected.name}
+      subtitle={`${selected.method} ${selected.match}`}
+      value={selected.body}
+      maxBytes={MAX_MOCK_RESPONSE_BODY_BYTES}
+      onClose={() => setResponseEditorOpen(false)}
+      onApply={applyResponseBody}
+    />)}
     {copyDialogOpen && <CopyMockDialog sourceName={instanceName} ruleCount={rules.length} instances={otherInstances} onClose={closeCopyDialog} onCopy={copyRulesToEnvironments} />}
     {newMockRule !== undefined && <QuickMockDialog key={newMockRule.id} initialRule={newMockRule} onClose={() => setNewMockRule(undefined)} onSave={async (rule) => saveNewMockRule(rule)} />}
   </section>;

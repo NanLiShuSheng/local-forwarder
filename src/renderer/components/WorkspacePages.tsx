@@ -137,7 +137,7 @@ export interface WorkbenchPageProps {
 
 /** 展示运行概览、代理实例和工作台快捷操作。 */
 export function WorkbenchPage({ instances, selectedInstance, status, config, loginCache, logs, active = true, bulkBusy, onNavigate, onSelectInstance, onToggleInstance, onCreate, onDuplicate, onDelete, onStartAll, onStopAll, onOpenDock, onChange, onChooseProjectDirectory, onRename }: WorkbenchPageProps) {
-  const { notify, notifyError } = useToast();
+  const { notifyError } = useToast();
   const [nameDraft, setNameDraft] = useState(selectedInstance?.name ?? "");
   const [projectPathDraft, setProjectPathDraft] = useState(config.projectPath ?? "");
   const [bindHostDraft, setBindHostDraft] = useState(config.server.bindHost);
@@ -148,7 +148,6 @@ export function WorkbenchPage({ instances, selectedInstance, status, config, log
   const [addressDrafts, setAddressDrafts] = useState<AddressDraft[]>(() => draftsForTargets(config.tcpTargets));
   const selectedStatus = selectedInstance?.status ?? status;
   const proxyAction = selectedInstance === undefined ? undefined : proxyToggleActionForState(selectedInstance.status.state);
-  const configLocked = selectedStatus.state !== "stopped" && selectedStatus.state !== "error";
   const orderedInstances = useMemo(() => orderProxyInstancesForDisplay(instances, instances.map((instance) => instance.id)), [instances]);
   const filteredInstances = useMemo(() => orderedInstances.filter((instance) => {
     const normalized = instanceQuery.trim().toLocaleLowerCase();
@@ -192,12 +191,6 @@ export function WorkbenchPage({ instances, selectedInstance, status, config, log
     setTimeoutDraft(String(config.server.timeoutMs));
   }, [selectedInstance?.id, selectedInstance?.name, config.projectPath, config.server.bindHost, config.server.port, config.server.timeoutMs]);
 
-  const notifyConfigLocked = () => {
-    if (!configLocked) return false;
-    notify({ kind: "warning", title: "请先停止代理", message: "代理运行期间不能修改项目目录与监听参数" });
-    return true;
-  };
-
   const selectInstanceFilter = (filter: WorkbenchInstanceFilter) => {
     setInstanceFilter(filter);
     writeWorkbenchInstanceFilter(getWorkbenchFilterStorage(), filter);
@@ -215,10 +208,6 @@ export function WorkbenchPage({ instances, selectedInstance, status, config, log
   };
 
   const saveProjectDirectory = async () => {
-    if (configLocked) {
-      setProjectPathDraft(config.projectPath ?? "");
-      return;
-    }
     try {
       const projectPath = parseDirectoryInput(projectPathDraft);
       if (projectPath === (config.projectPath ?? "")) return;
@@ -235,12 +224,6 @@ export function WorkbenchPage({ instances, selectedInstance, status, config, log
   };
 
   const saveServerPatch = async (patch: Partial<AppConfig["server"]>) => {
-    if (configLocked) {
-      setBindHostDraft(config.server.bindHost);
-      setPortDraft(String(config.server.port));
-      setTimeoutDraft(String(config.server.timeoutMs));
-      return;
-    }
     const saved = await onChange({ ...config, server: { ...config.server, ...patch } });
     if (saved) return;
     setBindHostDraft(config.server.bindHost);
@@ -307,7 +290,7 @@ export function WorkbenchPage({ instances, selectedInstance, status, config, log
         />
       </> : "工作台"}
       badge={selectedInstance ? <><span className={`lf-status-badge ${toneForState(selectedStatus.state)}`}>{instanceStatusLabel(selectedStatus.state)}</span><span className="lf-page-title-hint">点击名称直接编辑</span></> : <span className="lf-live-pill"><i />{running} 个环境运行中</span>}
-      description="工作台 · 项目、监听与转发配置集中在上方；当前代理决定调试目标和数据作用域。"
+      description="工作台 · 项目、监听与转发配置集中在上方；失焦自动保存，运行中修改会自动重启当前代理。"
       actions={<><button className="lf-btn" type="button" onClick={onOpenDock}><WorkspaceIcon name="activity" className="lf-icon" />打开日志</button><button className="lf-btn" type="button" onClick={onCreate}><WorkspaceIcon name="environment" className="lf-icon" />新增环境</button><button className={`lf-btn ${proxyAction?.active ? "danger" : "primary"}`} type="button" disabled={selectedInstance === undefined || proxyAction?.busy} title={selectedInstance === undefined ? "请先选择代理" : `${proxyAction?.label ?? "打开代理"}：${selectedInstance.name}`} onClick={() => { if (selectedInstance !== undefined) onToggleInstance(selectedInstance); }}><WorkspaceIcon name={proxyAction?.icon ?? "play"} className={`lf-icon lf-icon-sm lf-env-toggle-icon${proxyAction?.busy ? " spin" : ""}`} />{selectedInstance === undefined ? "未选择代理" : proxyAction?.label}</button></>}
     />
 
@@ -316,15 +299,15 @@ export function WorkbenchPage({ instances, selectedInstance, status, config, log
         <span className="lf-project-bar-icon"><WorkspaceIcon name="files" className="lf-icon" /></span>
         <div className="lf-project-bar-copy">
           <label htmlFor="lf-workbench-project-path">项目目录</label>
-          <input id="lf-workbench-project-path" aria-label="项目目录" value={projectPathDraft} placeholder="粘贴项目目录路径，或点击右侧选择" title={configLocked ? "请先停止代理后再修改" : config.projectPath} readOnly={configLocked} aria-readonly={configLocked} aria-disabled={configLocked} onFocus={notifyConfigLocked} onClick={notifyConfigLocked} onChange={(event) => { if (notifyConfigLocked()) return; setProjectPathDraft(event.target.value); }} onBlur={() => { void saveProjectDirectory(); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void saveProjectDirectory(); } else if (event.key === "Escape") { setProjectPathDraft(config.projectPath ?? ""); event.currentTarget.blur(); } }} />
+          <input id="lf-workbench-project-path" aria-label="项目目录" value={projectPathDraft} placeholder="粘贴项目目录路径，或点击右侧选择" title={config.projectPath} onChange={(event) => setProjectPathDraft(event.target.value)} onBlur={() => { void saveProjectDirectory(); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void saveProjectDirectory(); } else if (event.key === "Escape") { setProjectPathDraft(config.projectPath ?? ""); event.currentTarget.blur(); } }} />
         </div>
-        <button className="lf-btn small" type="button" disabled={configLocked} title={configLocked ? "请先停止代理后再修改" : undefined} onClick={() => { void onChooseProjectDirectory(); }}><WorkspaceIcon name="files" className="lf-icon lf-icon-sm" />选择项目目录</button>
+        <button className="lf-btn small" type="button" title="选择项目目录；运行中修改会自动重启当前代理" onClick={() => { void onChooseProjectDirectory(); }}><WorkspaceIcon name="files" className="lf-icon lf-icon-sm" />选择项目目录</button>
       </div>
       <div className="lf-workbench-listener-row">
         <div className="proxy-instance-overview-fields lf-workbench-listener-fields">
-          <label className="proxy-instance-overview-field"><span>监听主机 <small>HOST</small></span><input className="overview-config-input" aria-label="监听主机" value={bindHostDraft} onChange={(event) => { if (notifyConfigLocked()) return; setBindHostDraft(event.target.value); }} onFocus={notifyConfigLocked} onClick={notifyConfigLocked} onBlur={() => { void saveServerPatch({ bindHost: bindHostDraft }); }} readOnly={configLocked} aria-readonly={configLocked} aria-disabled={configLocked} /><small className="overview-config-hint good">本机访问地址</small></label>
-          <label className="proxy-instance-overview-field"><span>监听端口 <small>PORT</small></span><input className="overview-config-input" aria-label="监听端口" type="number" value={portDraft} onChange={(event) => { if (notifyConfigLocked()) return; setPortDraft(event.target.value); }} onFocus={notifyConfigLocked} onClick={notifyConfigLocked} onBlur={() => { void saveServerPatch({ port: Number(portDraft) }); }} readOnly={configLocked} aria-readonly={configLocked} aria-disabled={configLocked} /><small className="overview-config-hint">范围 1 - 65535</small></label>
-          <label className="proxy-instance-overview-field"><span>超时时间（毫秒） <small>MS</small></span><input className="overview-config-input" aria-label="超时时间" type="number" value={timeoutDraft} onChange={(event) => { if (notifyConfigLocked()) return; setTimeoutDraft(event.target.value); }} onFocus={notifyConfigLocked} onClick={notifyConfigLocked} onBlur={() => { void saveServerPatch({ timeoutMs: Number(timeoutDraft) }); }} readOnly={configLocked} aria-readonly={configLocked} aria-disabled={configLocked} /><small className="overview-config-hint">请求等待上限</small></label>
+          <label className="proxy-instance-overview-field"><span>监听主机 <small>HOST</small></span><input className="overview-config-input" aria-label="监听主机" value={bindHostDraft} onChange={(event) => setBindHostDraft(event.target.value)} onBlur={() => { void saveServerPatch({ bindHost: bindHostDraft }); }} /><small className="overview-config-hint good">本机访问地址</small></label>
+          <label className="proxy-instance-overview-field"><span>监听端口 <small>PORT</small></span><input className="overview-config-input" aria-label="监听端口" type="number" value={portDraft} onChange={(event) => setPortDraft(event.target.value)} onBlur={() => { void saveServerPatch({ port: Number(portDraft) }); }} /><small className="overview-config-hint">范围 1 - 65535</small></label>
+          <label className="proxy-instance-overview-field"><span>超时时间（毫秒） <small>MS</small></span><input className="overview-config-input" aria-label="超时时间" type="number" value={timeoutDraft} onChange={(event) => setTimeoutDraft(event.target.value)} onBlur={() => { void saveServerPatch({ timeoutMs: Number(timeoutDraft) }); }} /><small className="overview-config-hint">请求等待上限；失焦保存后自动重启</small></label>
         </div>
       </div>
     </section>

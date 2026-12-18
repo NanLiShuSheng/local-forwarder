@@ -26,7 +26,7 @@ test("the unified build workspace and request page stay mounted while other page
   assert.match(source, /<PagePane active=\{route === "build"\}>[\s\S]*?<BuildPage onCreateTask=\{createBuildTask\}/);
   assert.match(source, /<KeepAlivePane active=\{route === "json"\}><JsonPreviewPage/);
   assert.match(source, /<KeepAlivePane active=\{route === "string"\}><StringToolPage config=\{config\} \/><\/KeepAlivePane>/);
-  assert.match(source, /<KeepAlivePane active=\{route === "local-service"\}><LocalServicePage config=\{config\} active=\{route === "local-service"\} onSave=\{save\} onFillJson=\{fillJsonPreview\} \/><\/KeepAlivePane>/);
+  assert.match(source, /<KeepAlivePane active=\{route === "local-service"\}><LocalServicePage config=\{config\} active=\{route === "local-service"\} onSave=\{save\} onFillJson=\{fillJsonPreview\} onQuickMock=\{setQuickMockEntry\} \/><\/KeepAlivePane>/);
   assert.match(source, /<KeepAlivePane active=\{route === "compare"\}><ResponseComparePage/);
   assert.doesNotMatch(source, /<DecryptionPage/);
 });

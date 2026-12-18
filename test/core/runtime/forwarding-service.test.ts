@@ -19,6 +19,53 @@ async function freePort(): Promise<number> {
   return port;
 }
 
+/**
+ * 轮询等待后台自动重启完成。
+ *
+ * @param predicate 条件满足时返回 true。
+ * @param timeoutMs 最长等待时间，超时抛出错误避免测试永久挂起。
+ */
+async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error("timed out waiting for condition");
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+interface FakeHttpRecorder {
+  /** 已创建的 HTTP 运行时启动次数。 */
+  startCalls: number;
+  /** 已创建运行时收到的停止次数。 */
+  stopCalls: number;
+  /** 每次启动实际使用的监听端口。 */
+  ports: number[];
+  /** 每次启动实际使用的请求超时。 */
+  timeouts: number[];
+}
+
+/**
+ * 创建只记录启停与监听参数的 HTTP 运行时工厂。
+ *
+ * @param recorder 跨多次启动共享的调用记录。
+ * @param failPort 可选的失败端口；命中时抛错以模拟新配置无法启动。
+ * @returns 可直接传给 ForwardingService 的 httpFactory。
+ */
+function createFakeHttpFactory(recorder: FakeHttpRecorder, failPort?: number) {
+  return (options: { port: number; timeoutMs: number }) => ({
+    start: async () => {
+      recorder.startCalls += 1;
+      recorder.ports.push(options.port);
+      recorder.timeouts.push(options.timeoutMs);
+      if (options.port === failPort) throw new Error(`port ${options.port} unavailable`);
+      return { host: "127.0.0.1", port: options.port };
+    },
+    stop: async () => { recorder.stopCalls += 1; },
+    getStats: () => ({ requestCount: 0, successCount: 0, totalDurationMs: 0, tcpConnections: 0 }),
+    getValues: () => ({ localValues: {}, mapValues: {}, fileValues: {} }),
+  }) as never;
+}
+
 test("service starts, reports status, and stops all listeners", async () => {
   const config = createDefaultConfig();
   config.server.port = await freePort();
@@ -165,38 +212,166 @@ test("merges manually captured login values into the active service and config",
   assert.deepEqual(service.getConfig().localValues, { OLD: "value", TOKEN: "captured-token" });
 });
 
-test("allows request-only config changes while running and rejects runtime changes", async () => {
+/** 验证请求模板、Mock 与运行时缓存变化只保存配置，不打断正在监听的代理。 */
+test("keeps the running listener when only hot configuration changes", async () => {
   const config = createDefaultConfig();
   config.server.port = await freePort();
-  config.cache.rootDir = await mkdtemp(path.join(os.tmpdir(), "forwarder-request-config-"));
+  config.cache.rootDir = await mkdtemp(path.join(os.tmpdir(), "forwarder-hot-config-"));
+  const recorder: FakeHttpRecorder = { startCalls: 0, stopCalls: 0, ports: [], timeouts: [] };
   const persisted: AppConfig[] = [];
   const service = new ForwardingService({
     config,
+    configRestartDelayMs: 0,
     configStore: { save: async (next) => { persisted.push(structuredClone(next)); } },
+    httpFactory: createFakeHttpFactory(recorder),
   });
 
   try {
     await service.start();
-    const requestOnly = service.getConfig();
-    requestOnly.request = { host: "127.0.0.1", port: 6064, paramsText: "Action=100", transport: "http" };
+    const hotConfig = service.getConfig();
+    hotConfig.request = { host: "127.0.0.1", port: 6064, paramsText: "Action=100", transport: "http" };
+    hotConfig.localValues = { TOKEN: "captured" };
+    hotConfig.mapValues = { ROUTE: "hot" };
+    hotConfig.legacy = { files: { ...(hotConfig.legacy?.files ?? {}), "CACHED.TXT": "hot-value" }, extra: hotConfig.legacy?.extra ?? {} };
 
-    await service.saveConfig(requestOnly);
+    await service.saveConfig(hotConfig);
+    // 即使配置了零延迟，也要给可能存在的错误重启留出一个事件循环窗口。
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
 
     assert.equal(service.status().state, "running");
-    assert.deepEqual(service.getConfig().request, requestOnly.request);
-    assert.deepEqual(persisted.at(-1)?.request, requestOnly.request);
-
-    const runtimeChange = service.getConfig();
-    runtimeChange.server.timeoutMs += 1;
-    await assert.rejects(
-      () => service.saveConfig(runtimeChange),
-      /stop the service before changing configuration/,
-    );
+    assert.equal(recorder.startCalls, 1);
+    assert.equal(recorder.stopCalls, 0);
+    assert.deepEqual(service.getConfig().request, hotConfig.request);
+    assert.deepEqual(persisted.at(-1)?.request, hotConfig.request);
   } finally {
     await service.stop();
   }
 });
 
+/** 验证监听参数保存后自动停止旧监听并按新参数重新启动。 */
+test("restarts the running proxy after listener configuration changes", async () => {
+  const config = createDefaultConfig();
+  config.server.port = await freePort();
+  config.cache.rootDir = await mkdtemp(path.join(os.tmpdir(), "forwarder-restart-config-"));
+  const recorder: FakeHttpRecorder = { startCalls: 0, stopCalls: 0, ports: [], timeouts: [] };
+  const persisted: AppConfig[] = [];
+  const service = new ForwardingService({
+    config,
+    configRestartDelayMs: 0,
+    configStore: { save: async (next) => { persisted.push(structuredClone(next)); } },
+    httpFactory: createFakeHttpFactory(recorder),
+  });
+
+  try {
+    await service.start();
+    const next = service.getConfig();
+    next.server.timeoutMs += 500;
+    await service.saveConfig(next);
+    await waitFor(() => recorder.startCalls === 2 && service.status().state === "running");
+
+    assert.equal(recorder.stopCalls, 1);
+    assert.deepEqual(recorder.timeouts, [config.server.timeoutMs, next.server.timeoutMs]);
+    assert.equal(persisted.at(-1)?.server.timeoutMs, next.server.timeoutMs);
+  } finally {
+    await service.stop();
+  }
+});
+
+/** 验证连续保存多个监听字段只在静默窗口结束后停启一次。 */
+test("coalesces consecutive listener edits into one restart", async () => {
+  const config = createDefaultConfig();
+  config.server.port = await freePort();
+  config.cache.rootDir = await mkdtemp(path.join(os.tmpdir(), "forwarder-coalesce-config-"));
+  const recorder: FakeHttpRecorder = { startCalls: 0, stopCalls: 0, ports: [], timeouts: [] };
+  const service = new ForwardingService({
+    config,
+    configRestartDelayMs: 150,
+    httpFactory: createFakeHttpFactory(recorder),
+  });
+
+  try {
+    await service.start();
+    const first = service.getConfig();
+    first.server.timeoutMs += 100;
+    const second = service.getConfig();
+    second.server.timeoutMs += 200;
+    // 两次保存会串行落盘，但共享同一个延迟窗口，只允许产生一次停启。
+    await Promise.all([service.saveConfig(first), service.saveConfig(second)]);
+    await waitFor(() => recorder.startCalls === 2 && service.status().state === "running");
+    await new Promise<void>((resolve) => setTimeout(resolve, 80));
+
+    assert.equal(recorder.startCalls, 2);
+    assert.equal(recorder.stopCalls, 1);
+    assert.equal(recorder.timeouts.at(-1), second.server.timeoutMs);
+  } finally {
+    await service.stop();
+  }
+});
+
+/** 验证运行参数改回旧值时会取消尚未执行的自动重启。 */
+test("cancels a pending restart when runtime configuration returns to the running snapshot", async () => {
+  const config = createDefaultConfig();
+  config.server.port = await freePort();
+  config.cache.rootDir = await mkdtemp(path.join(os.tmpdir(), "forwarder-cancel-config-"));
+  const recorder: FakeHttpRecorder = { startCalls: 0, stopCalls: 0, ports: [], timeouts: [] };
+  const service = new ForwardingService({
+    config,
+    configRestartDelayMs: 100,
+    httpFactory: createFakeHttpFactory(recorder),
+  });
+
+  try {
+    await service.start();
+    const changed = service.getConfig();
+    changed.server.timeoutMs += 100;
+    await service.saveConfig(changed);
+    const reverted = service.getConfig();
+    reverted.server.timeoutMs = config.server.timeoutMs;
+    await service.saveConfig(reverted);
+    await new Promise<void>((resolve) => setTimeout(resolve, 180));
+
+    assert.equal(recorder.startCalls, 1);
+    assert.equal(recorder.stopCalls, 0);
+    assert.equal(service.status().state, "running");
+  } finally {
+    await service.stop();
+  }
+});
+
+/** 验证新监听配置启动失败时保留最新热配置、恢复旧运行字段并重新监听。 */
+test("rolls back the running listener but keeps hot config after a failed restart", async () => {
+  const config = createDefaultConfig();
+  config.server.port = await freePort();
+  const unavailablePort = config.server.port === 65535 ? config.server.port - 1 : config.server.port + 1;
+  config.cache.rootDir = await mkdtemp(path.join(os.tmpdir(), "forwarder-rollback-config-"));
+  const recorder: FakeHttpRecorder = { startCalls: 0, stopCalls: 0, ports: [], timeouts: [] };
+  const persisted: AppConfig[] = [];
+  const service = new ForwardingService({
+    config,
+    configRestartDelayMs: 0,
+    configStore: { save: async (next) => { persisted.push(structuredClone(next)); } },
+    httpFactory: createFakeHttpFactory(recorder, unavailablePort),
+  });
+
+  try {
+    await service.start();
+    const next = service.getConfig();
+    next.server.port = unavailablePort;
+    next.request = { host: "127.0.0.1", port: 6064, paramsText: "Action=255", transport: "http" };
+    await service.saveConfig(next);
+    await waitFor(() => recorder.startCalls === 3 && service.status().state === "running" && service.status().error !== undefined);
+
+    assert.equal(service.getConfig().server.port, config.server.port);
+    assert.deepEqual(service.getConfig().request, next.request);
+    assert.match(service.status().error ?? "", /配置变更未生效，已恢复原配置/);
+    assert.equal(persisted.at(-1)?.server.port, config.server.port);
+    assert.deepEqual(persisted.at(-1)?.request, next.request);
+  } finally {
+    await service.stop();
+  }
+});
+
+/** 验证 Mock 规则同时下发到主代理与本地服务器，并在保存后热更新两处运行时。 */
 test("applies mock rule changes to the running HTTP proxy without a restart", async () => {
   const config = createDefaultConfig();
   config.server.port = await freePort();
@@ -214,10 +389,24 @@ test("applies mock rule changes to the running HTTP proxy without a restart", as
   };
   config.mockRules = [mockRule];
   const runtimeUpdates: MockRule[][] = [];
+  const localServerInitialRules: Array<readonly MockRule[] | undefined> = [];
+  const localServerUpdates: MockRule[][] = [];
   const persisted: AppConfig[] = [];
+  const localServerStatus = () => ({ state: "stopped" as const, bindHost: "0.0.0.0", port: 7778, lanAddresses: [], lanInterfaces: [] });
   const service = new ForwardingService({
     config,
     configStore: { save: async (next) => { persisted.push(structuredClone(next)); } },
+    localServerFactory: (options) => {
+      localServerInitialRules.push(options.mockRules);
+      return {
+        status: localServerStatus,
+        start: async () => localServerStatus(),
+        stop: async () => localServerStatus(),
+        clearLogs: localServerStatus,
+        disconnectConnection: localServerStatus,
+        setMockRules: (rules) => { localServerUpdates.push(structuredClone(rules)); },
+      };
+    },
     httpFactory: () => ({
       start: async () => ({ host: "127.0.0.1", port: config.server.port }),
       stop: async () => undefined,
@@ -227,6 +416,7 @@ test("applies mock rule changes to the running HTTP proxy without a restart", as
     }) as never,
   });
 
+  assert.deepEqual(localServerInitialRules[0], [mockRule]);
   try {
     await service.start();
     const next = service.getConfig();
@@ -235,6 +425,7 @@ test("applies mock rule changes to the running HTTP proxy without a restart", as
     assert.equal(service.status().state, "running");
     assert.deepEqual(service.getConfig().mockRules, next.mockRules);
     assert.deepEqual(runtimeUpdates.at(-1), next.mockRules);
+    assert.deepEqual(localServerUpdates.at(-1), next.mockRules);
     assert.deepEqual(persisted.at(-1)?.mockRules, next.mockRules);
   } finally {
     await service.stop();

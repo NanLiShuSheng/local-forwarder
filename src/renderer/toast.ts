@@ -26,7 +26,6 @@ export function toUserError(error: unknown, fallback = "操作失败"): string {
     const port = raw.match(/(?:port\s+|:)(\d{1,5})\b/i)?.[1];
     return port === undefined ? "监听端口已被占用，请先释放该端口后重试" : `端口 ${port} 已被占用，请先释放该端口后重试`;
   }
-  if (/stop the service before changing configuration/i.test(raw)) return "配置未保存，请先停止服务";
   if (/invalid request payload/i.test(raw)) return "请求参数无效，请检查输入内容";
   if (/invalid configuration/i.test(raw)) return "配置无效，请检查配置后重试";
   if (/ECONNREFUSED|connect(?:ion)? refused/i.test(raw)) return "无法连接目标服务，请检查地址和端口";

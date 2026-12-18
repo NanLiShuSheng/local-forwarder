@@ -12,6 +12,7 @@ import { classifyLocalServerLanScope, LocalServer } from "../../../src/core/loca
 import { LocalService } from "../../../src/core/local-service/local-service";
 import { decodeTztBody, encodeTztBody } from "../../../src/core/local-service/tzt-payload";
 import { createTztCodec } from "../../../src/core/tcp/tzt-codec";
+import type { MockRule } from "../../../src/shared/contracts";
 
 const codec = createTztCodec();
 
@@ -219,6 +220,78 @@ test("local server serves download bytes, handles local actions, and forwards de
   }
 });
 
+/**
+ * 覆盖本地服务器 Mock 的关键行为：启动时注入规则直接应答且不访问上游，
+ * 运行中更新规则立即生效，未命中的请求仍按原路由继续转发。
+ */
+test("local server answers matching HTTP requests from mock rules and applies runtime updates", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "local-forwarder-local-server-mock-"));
+  let server: LocalServer | undefined;
+  try {
+    const fixture = await createFixture(directory);
+    const captured: CapturedRequest[] = [];
+    const bridge: TcpBridgeLike = {
+      request: async (target, query) => {
+        captured.push({ target, query });
+        return { ErrorNo: "0", Forwarded: "1" };
+      },
+    };
+    const localService = new LocalService(
+      { enabled: true, encryptionDirectory: fixture.encryptionDirectory, routeAddress: "123.103.83.98:7777" },
+      { configDirectory: fixture.configDirectory },
+    );
+    const mockRule: MockRule = {
+      id: "local-mock",
+      name: "本地 Mock",
+      enabled: true,
+      method: "POST",
+      match: "/reqxml",
+      reqxmlAction: "44050",
+      status: 201,
+      delayMs: 0,
+      headers: { "content-type": "application/json" },
+      body: "{\"ErrorNo\":\"0\",\"Mock\":\"v1\"}",
+    };
+    server = new LocalServer({
+      localService,
+      bindHost: "127.0.0.1",
+      port: 0,
+      tcpBridge: bridge,
+      mockRules: [mockRule],
+    });
+
+    const started = await server.start();
+    assert.equal(started.state, "running");
+
+    const mocked = await request(started.port, "POST", "/reqxml?Action=44050");
+    assert.equal(mocked.statusCode, 201);
+    assert.deepEqual(JSON.parse(mocked.body.toString("utf8")), { ErrorNo: "0", Mock: "v1" });
+    assert.equal(captured.length, 0);
+
+    const mockLog = server.status().logs.find((entry) => entry.kind === "request" && entry.mock === true);
+    assert.equal(mockLog?.mockRuleName, "本地 Mock");
+    assert.equal(mockLog?.mockRuleId, "local-mock");
+    assert.match(mockLog?.requestParams ?? "", /^POST \/reqxml\?Action=44050/);
+    assert.deepEqual(JSON.parse(mockLog?.responseData ?? "{}"), { ErrorNo: "0", Mock: "v1" });
+    assert.equal((JSON.parse(mockLog?.json ?? "{}") as Record<string, unknown>).mock, true);
+
+    server.setMockRules([{ ...mockRule, id: "local-mock-v2", status: 202, body: "{\"ErrorNo\":\"0\",\"Mock\":\"v2\"}" }]);
+    const updated = await request(started.port, "POST", "/reqxml?Action=44050");
+    assert.equal(updated.statusCode, 202);
+    assert.deepEqual(JSON.parse(updated.body.toString("utf8")), { ErrorNo: "0", Mock: "v2" });
+    assert.equal(captured.length, 0);
+
+    const forwarded = await request(started.port, "POST", "/reqxml?Action=44051");
+    assert.equal(forwarded.statusCode, 200);
+    assert.deepEqual(JSON.parse(forwarded.body.toString("utf8")), { ERRORNO: "0", FORWARDED: "1" });
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0]?.query.Action, "44051");
+  } finally {
+    await server?.stop().catch(() => undefined);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("local server aggregates reconnects and concurrent sockets by device IP", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "local-forwarder-local-server-connections-"));
   try {
@@ -406,7 +479,7 @@ test("local server decrypts real DD07 request bodies and keeps the header Action
   }
 });
 
-test("local server records TZT responses separately and keeps unmatched responses", async () => {
+test("local server merges matched TZT responses into requests and keeps unmatched responses", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "local-forwarder-local-server-tzt-response-"));
   const request = mobileTztFrame({
     action: 49000,
@@ -463,37 +536,33 @@ test("local server records TZT responses separately and keeps unmatched response
       const logs = await waitFor(() => {
         const requests = server.status().logs.filter((entry) => entry.kind === "request" && entry.protocol === "tcp");
         const responses = server.status().logs.filter((entry) => entry.kind === "response" && entry.protocol === "tcp");
-        return requests.length >= 1 && responses.length >= 2 ? { requests, responses } : undefined;
+        return requests.length >= 1 && requests[0]?.responseData !== undefined && responses.length >= 1 ? { requests, responses } : undefined;
       }, 5_000);
       assert.equal(logs.requests.length, 1);
-      assert.equal(logs.responses.length, 2);
-      const requestJson = JSON.parse(logs.requests[0]?.json ?? "{}") as Record<string, unknown>;
-      assert.equal("response" in requestJson, false);
+      assert.equal(logs.responses.length, 1);
+
+      const matchedRequest = logs.requests[0];
+      assert.ok(matchedRequest !== undefined);
+      assert.match(matchedRequest.message, /TZT 请求 · Action=49000 · Reqno=6/);
+      assert.match(matchedRequest.requestParams ?? "", /^POST \/tzt\n\n/);
+      assert.match(matchedRequest.requestParams ?? "", /Action=49000/);
+      assert.deepEqual(JSON.parse(matchedRequest.responseData ?? "{}"), { Action: "49000", Reqno: "6", ErrorNo: "0", Grid: "a|b" });
+      const requestJson = JSON.parse(matchedRequest.json ?? "{}") as Record<string, unknown>;
+      assert.equal(requestJson.type, "exchange");
+      assert.equal(requestJson.Action, "49000");
+      assert.equal(requestJson.ErrorNo, "0");
       assert.deepEqual(requestJson.request, {
         Action: "49000",
         Reqno: "6",
         ReqTag: "4774395456=6=2=0.2.4507053312=818488010513.985",
         foo: "bar",
       });
-
-      const matchedLog = logs.responses.find((entry) => (JSON.parse(entry.json ?? "{}") as Record<string, unknown>).Reqno === "6");
-      assert.ok(matchedLog !== undefined);
-      assert.match(matchedLog.message, /TZT 应答 · Action=49000 · Reqno=6 · ErrorNo=0/);
-      const matchedJson = JSON.parse(matchedLog.json ?? "{}") as Record<string, unknown>;
-      assert.equal(matchedJson.type, "response");
-      assert.equal(matchedJson.Action, "49000");
-      assert.equal(matchedJson.ErrorNo, "0");
-      assert.deepEqual(matchedJson.request, {
-        Action: "49000",
-        Reqno: "6",
-        ReqTag: "4774395456=6=2=0.2.4507053312=818488010513.985",
-        foo: "bar",
-      });
-      assert.deepEqual(matchedJson.response, { Action: "49000", Reqno: "6", ErrorNo: "0", Grid: "a|b" });
-      assert.equal(typeof matchedJson.durationMs, "number");
+      assert.deepEqual(requestJson.response, { Action: "49000", Reqno: "6", ErrorNo: "0", Grid: "a|b" });
+      assert.equal(typeof requestJson.durationMs, "number");
 
       const unmatchedLog = logs.responses.find((entry) => (JSON.parse(entry.json ?? "{}") as Record<string, unknown>).Reqno === "999");
       assert.ok(unmatchedLog !== undefined);
+      assert.deepEqual(JSON.parse(unmatchedLog.responseData ?? "{}"), { Action: "49000", Reqno: "999", ErrorNo: "0", Grid: "c|d" });
       const unmatchedJson = JSON.parse(unmatchedLog.json ?? "{}") as Record<string, unknown>;
       assert.equal(unmatchedJson.durationMs, undefined);
       assert.equal("request" in unmatchedJson, false);
@@ -714,9 +783,13 @@ test("local server serves Action=3010 from local .d trailer CRCs", async () => {
       assert.deepEqual(response.subarray(12 + dataLength, 18 + dataLength), Buffer.alloc(6));
       await new Promise((resolve) => setTimeout(resolve, 30));
       assert.equal(received.length, 0);
-      const logs = server.status().logs.filter((entry) => entry.protocol === "tcp" && entry.action === "3010");
-      assert.equal(logs.some((entry) => entry.kind === "request"), true);
-      assert.equal(logs.some((entry) => entry.kind === "response"), true);
+      const logs = await waitFor(() => {
+        const entries = server.status().logs.filter((entry) => entry.protocol === "tcp" && entry.action === "3010");
+        return entries.length === 1 && entries[0]?.responseData !== undefined ? entries : undefined;
+      }, 5_000);
+      assert.equal(logs.length, 1);
+      assert.equal(logs[0]?.kind, "request");
+      assert.match(logs[0]?.responseData ?? "", /"ErrorNo": "2"/);
       socket.destroy();
     } finally {
       await server.stop();

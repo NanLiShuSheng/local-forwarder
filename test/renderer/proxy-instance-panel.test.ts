@@ -127,15 +127,17 @@ test("workbench edits the proxy name in the page title", async () => {
   assert.doesNotMatch(page, /proxy-instance-overview-heading|>停止代理<|>启动代理</);
 });
 
-test("workbench locks project and listener settings while the proxy is running", async () => {
+test("workbench keeps project and listener settings editable while the proxy is running", async () => {
   const page = await readFile("src/renderer/components/WorkspacePages.tsx", "utf8");
-  assert.match(page, /const configLocked = selectedStatus\.state !== "stopped" && selectedStatus\.state !== "error";/);
-  assert.match(page, /if \(notifyConfigLocked\(\)\) return; set/);
-  assert.match(page, /aria-label="项目目录"[\s\S]*?readOnly=\{configLocked\}[\s\S]*?aria-readonly=\{configLocked\}[\s\S]*?aria-disabled=\{configLocked\}/);
-  assert.match(page, /<button(?=[^>]*disabled=\{configLocked\})[^>]*>[\s\S]*?选择项目目录<\/button>/);
-  assert.match(page, /aria-label="监听主机"[\s\S]*?readOnly=\{configLocked\}[\s\S]*?aria-readonly=\{configLocked\}[\s\S]*?aria-disabled=\{configLocked\}/);
-  assert.match(page, /aria-label="监听端口"[\s\S]*?readOnly=\{configLocked\}[\s\S]*?aria-readonly=\{configLocked\}[\s\S]*?aria-disabled=\{configLocked\}/);
-  assert.match(page, /aria-label="超时时间"[\s\S]*?readOnly=\{configLocked\}[\s\S]*?aria-readonly=\{configLocked\}[\s\S]*?aria-disabled=\{configLocked\}/);
+  const workbench = page.match(/export function WorkbenchPage[\s\S]*?export interface ActivityPageProps/)?.[0] ?? "";
+  assert.notEqual(workbench, "");
+  assert.doesNotMatch(workbench, /configLocked|notifyConfigLocked|请先停止代理/);
+  assert.match(workbench, /aria-label="项目目录"[\s\S]*?onBlur=\{\(\) => \{ void saveProjectDirectory\(\); \}\}/);
+  assert.match(workbench, /<button className="lf-btn small" type="button" title="选择项目目录；运行中修改会自动重启当前代理"/);
+  assert.match(workbench, /aria-label="监听主机"[\s\S]*?onBlur=\{\(\) => \{ void saveServerPatch\(\{ bindHost: bindHostDraft \}\); \}\}/);
+  assert.match(workbench, /aria-label="监听端口"[\s\S]*?onBlur=\{\(\) => \{ void saveServerPatch\(\{ port: Number\(portDraft\) \}\); \}\}/);
+  assert.match(workbench, /aria-label="超时时间"[\s\S]*?onBlur=\{\(\) => \{ void saveServerPatch\(\{ timeoutMs: Number\(timeoutDraft\) \}\); \}\}/);
+  assert.match(page, /失焦自动保存，运行中修改会自动重启当前代理/);
 });
 
 test("settings pages are grouped in the redesign and legacy import is removed", async () => {
