@@ -19,6 +19,14 @@ export function parseManualRequestParams(text: string): Record<string, string> {
   return params;
 }
 
+/**
+ * 按手动请求编辑器的“每行一个参数”格式输出。
+ * HTTP 表单正文需要 URLSearchParams 的单行格式，TZT 请求解析则按行读取，两者不能混用。
+ */
+export function formatManualRequestParams(params: Record<string, string>): string {
+  return Object.entries(params).map(([key, value]) => `${key}=${value}`).join("\n");
+}
+
 export function serializeManualRequestParams(params: Record<string, string>): string {
   return new URLSearchParams(Object.entries(params)).toString();
 }

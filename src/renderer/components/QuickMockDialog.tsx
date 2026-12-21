@@ -170,7 +170,7 @@ export function QuickMockDialog({ entry, initialRule, onClose, onSave }: QuickMo
         <div className="lf-quick-mock-heading">
           <p>{creating ? "Runtime · New Mock" : "Activity · Quick Mock"}</p>
           <h2 id="quick-mock-title">{creating ? "新增 Mock 数据" : "快速创建 Mock"}</h2>
-          <p id="quick-mock-description">{creating ? "填写匹配条件、请求参数和应答数据；确认后才会加入规则列表并立即生效。" : "请求参数和真实应答已从日志回填。直接修改数据，保存后立即对当前环境生效。"}</p>
+          <p id="quick-mock-description">{creating ? "填写匹配条件、请求参数和应答数据；确认后才会加入规则列表并立即生效。" : "请求参数和真实应答已从日志回填。同一请求已有规则时会新增应答备选并切换，不会重复创建规则。"}</p>
         </div>
         <button className="lf-quick-mock-close" type="button" aria-label="关闭快速 Mock" disabled={busy} onClick={onClose}>×</button>
       </header>
@@ -202,7 +202,7 @@ export function QuickMockDialog({ entry, initialRule, onClose, onSave }: QuickMo
       </div>
 
       <footer className="lf-quick-mock-foot">
-        <span>{creating ? "取消不会创建规则；确认后才保存到当前环境。" : "将保存到当前环境的 Mock 规则，并立即生效。"}</span>
+        <span>{creating ? "取消不会创建规则；确认后才保存到当前环境。" : "保存到当前环境；同一请求已有 Mock 时会自动合并为应答备选。"}</span>
         <div className="lf-quick-mock-actions">
           <button className="lf-btn" type="button" disabled={busy} onClick={onClose}>取消</button>
           {!creating && <button className="lf-btn" type="button" disabled={busy || validationError !== undefined} onClick={() => void save(true)}>{savingAction === "open" ? "保存中…" : "保存并打开工作台"}</button>}

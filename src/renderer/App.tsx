@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createDefaultForwardingTargets, createDefaultLocalServiceConfig, DEFAULT_REQUEST_HOST, DEFAULT_REQUEST_PARAMS_TEXT, DEFAULT_REQUEST_PORT } from "../shared/config-defaults";
-import type { AppConfig, LogEntry, LogUpdate, ManualRequestConfig, ManualRequestResponse, MockRule, ProxyInstanceSummary, RuntimeStatus, UpdateState } from "../shared/contracts";
+import type { AppConfig, LogEntry, LogUpdate, ManualRequestConfig, ManualRequestResponse, MockRule, ProxyInstanceSummary, RuntimeStatus, TestIdCardResult, UpdateState } from "../shared/contracts";
 import { responseTextToJsonPreview } from "../shared/json-preview";
+import { upsertQuickMockRule } from "../shared/mock-rules";
 import { AppearancePage } from "./components/AppearancePage";
 import { ActivityDetailDialog } from "./components/ActivityDetailDialog";
 import { BuildPage } from "./components/BuildPage";
@@ -15,6 +16,7 @@ import { RequestHistoryMenu } from "./components/RequestHistoryMenu";
 import { RequestPage } from "./components/RequestPage";
 import { ResponseComparePage } from "./components/ResponseComparePage";
 import { StringToolPage } from "./components/StringToolPage";
+import { TestIdCardDialog } from "./components/TestIdCardDialog";
 import { ToastProvider, useToast } from "./components/ToastProvider";
 import { UpdateCancelDialog } from "./components/UpdateCancelDialog";
 import { UpdateCard } from "./components/UpdateCard";
@@ -37,6 +39,14 @@ const workspaceShortcutGroups: Record<string, WorkspaceGroupKey> = { "1": "run",
 const workspaceGroupShortcuts = Object.fromEntries(Object.entries(workspaceShortcutGroups).map(([key, group]) => [group, formatShortcut(key)])) as Partial<Record<WorkspaceGroupKey, string>>;
 /** 渲染端只保留最近 1000 条日志，避免长时间运行后无界增长拖慢过滤和表格渲染。 */
 const MAX_RENDERED_LOGS = 1000;
+
+/** 用请求日志时间生成可读的应答备选名称，避免同一接口的多个活动应答互相覆盖。 */
+function quickMockAlternativeName(timestamp: string | undefined): string {
+  const date = timestamp === undefined ? new Date() : new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return "活动应答";
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `活动应答 · ${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
 
 /**
  * 把服务端日志增量合并进当前列表。
@@ -145,6 +155,7 @@ function AppContent() {
   const [requestHistory, setRequestHistory] = useState<RequestHistoryEntry[]>(() => readRequestHistory(requestHistoryStorage));
   const [loginCache, setLoginCache] = useState<Record<string, string>>({});
   const [loginSuccessNotice, setLoginSuccessNotice] = useState<LoginSuccessNotice>();
+  const [testIdCardPreview, setTestIdCardPreview] = useState<TestIdCardResult>();
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [selectedLog, setSelectedLog] = useState<LogEntry>();
   const [activityDetailEntry, setActivityDetailEntry] = useState<LogEntry>();
@@ -616,13 +627,26 @@ function AppContent() {
   };
 
   const saveQuickMock = async (rule: MockRule, openWorkspace: boolean): Promise<boolean> => {
-    const saved = await save({ ...config, mockRules: [rule, ...(config.mockRules ?? [])] });
+    const merged = upsertQuickMockRule(config.mockRules ?? [], rule, { alternativeName: quickMockAlternativeName(quickMockEntry?.timestamp) });
+    if (!merged.ok) {
+      usageTracker.track("mock_quick_create", "failure");
+      notifyError(merged.error, "Mock 保存失败");
+      return false;
+    }
+    const saved = await save({ ...config, mockRules: merged.rules });
     usageTracker.track("mock_quick_create", saved ? "success" : "failure");
     if (!saved) return false;
     setQuickMockEntry(undefined);
-    notify({ kind: "success", message: `已保存 Mock：${rule.name}` });
+    notify({
+      kind: "success",
+      message: merged.mode === "created"
+        ? `已保存 Mock：${merged.rule.name}`
+        : merged.mode === "alternative-added"
+          ? `已合并 Mock“${merged.rule.name}”：新增应答备选“${merged.alternativeName ?? "活动应答"}”`
+          : `已切换到 Mock“${merged.rule.name}”的已有应答备选`,
+    });
     if (openWorkspace) {
-      setMockFocusRuleId(rule.id);
+      setMockFocusRuleId(merged.rule.id);
       navigate("mock");
     }
     return true;
@@ -652,6 +676,10 @@ function AppContent() {
         } catch (cause) {
           notifyError(cause, "登录缓存读取失败");
         }
+      }
+      if (result.testIdCard !== undefined) {
+        if (result.testIdCard.ok) setTestIdCardPreview(result.testIdCard);
+        else notifyError(result.testIdCard.error, "测试证件生成失败");
       }
     }
     return result;
@@ -763,7 +791,7 @@ function AppContent() {
           <PagePane active={route === "debug"}>
             <section className="lf-view-body lf-debug-view">
               <WorkspacePageHeader eyebrow="Runtime · Request" title="请求调试" badge={<span className="lf-scope-pill"><span className={`lf-status-dot ${selectedInstance?.status.state === "running" ? "running" : "stopped"}`} />当前环境 <strong>{selectedInstance?.name ?? "—"}</strong></span>} description="目标由当前环境提供，支持 TZT TCP 与 HTTP /reqxml；应答和日志在同一个工作区内查看。" actions={<RequestHistoryMenu history={requestHistory} currentRequest={config.request} onRestore={restoreRequestHistoryEntry} />} />
-              <RequestPage config={config} active={route === "debug"} onChange={save} onSendRequest={sendRequest} onFillJson={fillJsonPreview} onOpenSession={() => navigate("session")} />
+              <RequestPage config={config} active={route === "debug"} onChange={save} onSendRequest={sendRequest} onFillJson={fillJsonPreview} onOpenSession={() => navigate("session")} onPreviewTestIdCard={setTestIdCardPreview} />
             </section>
           </PagePane>
 
@@ -830,6 +858,7 @@ function AppContent() {
     <UpdateCard state={updateState} dismissedVersion={dismissedUpdateVersion} hiddenDuringDownloadVersion={hiddenDownloadVersion} onDownload={downloadUpdate} onInstall={installUpdate} onDismiss={dismissUpdate} />
     {updateDismissPrompt && updateState.state === "downloading" && <UpdateCancelDialog version={updateState.update?.version} busy={updateCancelBusy} onContinue={continueUpdateDownload} onHide={hideUpdateDuringDownload} onStop={stopUpdateDownload} />}
     {activityDetailEntry !== undefined && <ActivityDetailDialog entry={activityDetailEntry} entries={activityDetailEntries} onClose={() => setActivityDetailEntry(undefined)} onNavigate={setActivityDetailEntry} onFillJson={(text) => { setActivityDetailEntry(undefined); fillJsonPreview(text); }} onQuickMock={(entry) => { setActivityDetailEntry(undefined); setQuickMockEntry(entry); }} />}
+    {testIdCardPreview?.ok && <TestIdCardDialog result={testIdCardPreview} onClose={() => setTestIdCardPreview(undefined)} />}
     {quickMockEntry !== undefined && <QuickMockDialog key={`${quickMockEntry.timestamp}-${quickMockEntry.message}`} entry={quickMockEntry} onClose={() => setQuickMockEntry(undefined)} onSave={saveQuickMock} />}
   </main>;
 }

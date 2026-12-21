@@ -6,6 +6,8 @@ import {
   MAX_MOCK_MATCH_LENGTH,
   MAX_MOCK_REQXML_MATCH_LENGTH,
   MAX_MOCK_REQUEST_PARAMS_BYTES,
+  MAX_MOCK_RESPONSE_ALTERNATIVES,
+  MAX_MOCK_RESPONSE_ALTERNATIVE_NAME_LENGTH,
   MAX_MOCK_RESPONSE_BODY_BYTES,
   MAX_MOCK_RULES,
   MAX_MOCK_TOTAL_BODY_BYTES,
@@ -53,11 +55,12 @@ function isLegacyData(value: unknown): boolean {
 
 export function getManualRequestConfigValidationError(value: unknown): string | undefined {
   if (!isRecord(value)) return "request";
-  if (!hasOnlyKeys(value, ["host", "port", "paramsText"], ["transport"])) return "request";
+  if (!hasOnlyKeys(value, ["host", "port", "paramsText"], ["transport", "generateTestIdCard"])) return "request";
   if (typeof value.host !== "string" || value.host.trim().length === 0) return "request.host";
   if (typeof value.port !== "number" || !Number.isInteger(value.port) || value.port < 1 || value.port > 65535) return "request.port";
   if (typeof value.paramsText !== "string") return "request.paramsText";
   if (value.transport !== undefined && value.transport !== "tzt" && value.transport !== "http") return "request.transport";
+  if (value.generateTestIdCard !== undefined && typeof value.generateTestIdCard !== "boolean") return "request.generateTestIdCard";
   return undefined;
 }
 
@@ -115,7 +118,7 @@ export function getMockRulesValidationError(value: unknown): string | undefined 
     if (!hasOnlyKeys(
       rule,
       ["id", "name", "enabled", "method", "match", "status", "delayMs", "headers", "body"],
-      ["matchType", "reqxmlAction", "reqxmlServiceId", "requestParams"],
+      ["matchType", "reqxmlAction", "reqxmlServiceId", "requestParams", "responseAlternatives", "activeResponseAlternativeId"],
     )) return prefix;
     if (typeof rule.id !== "string" || rule.id.length === 0 || rule.id.length > 128 || ids.has(rule.id)) return `${prefix}.id`;
     ids.add(rule.id);
@@ -134,6 +137,33 @@ export function getMockRulesValidationError(value: unknown): string | undefined 
       totalRequestParamsBytes += utf8ByteLength(rule.requestParams);
       if (totalRequestParamsBytes > MAX_MOCK_TOTAL_REQUEST_PARAMS_BYTES) return "mockRules";
     }
+    const responseAlternatives = rule.responseAlternatives;
+    let hasResponseAlternatives = false;
+    if (responseAlternatives !== undefined) {
+      if (!Array.isArray(responseAlternatives) || responseAlternatives.length === 0 || responseAlternatives.length > MAX_MOCK_RESPONSE_ALTERNATIVES) return `${prefix}.responseAlternatives`;
+      hasResponseAlternatives = true;
+      const alternativeIds = new Set<string>();
+      const alternativeNames = new Set<string>();
+      for (const [alternativeIndex, alternative] of responseAlternatives.entries()) {
+        const alternativePrefix = `${prefix}.responseAlternatives[${alternativeIndex}]`;
+        if (!isRecord(alternative) || !hasOnlyKeys(alternative, ["id", "name", "body"])) return alternativePrefix;
+        if (typeof alternative.id !== "string" || alternative.id.length === 0 || alternative.id.length > 128 || alternativeIds.has(alternative.id)) return `${alternativePrefix}.id`;
+        alternativeIds.add(alternative.id);
+        if (typeof alternative.name !== "string" || alternative.name.trim().length === 0 || alternative.name.length > MAX_MOCK_RESPONSE_ALTERNATIVE_NAME_LENGTH || /[\u0000-\u001f\u007f]/.test(alternative.name)) return `${alternativePrefix}.name`;
+        const alternativeName = alternative.name.trim();
+        if (alternativeNames.has(alternativeName)) return `${alternativePrefix}.name`;
+        alternativeNames.add(alternativeName);
+        if (typeof alternative.body !== "string") return `${alternativePrefix}.body`;
+        const alternativeBodyBytes = utf8ByteLength(alternative.body);
+        if (alternativeBodyBytes > MAX_MOCK_RESPONSE_BODY_BYTES) return `${alternativePrefix}.body`;
+        totalBodyBytes += alternativeBodyBytes;
+        if (totalBodyBytes > MAX_MOCK_TOTAL_BODY_BYTES) return "mockRules";
+      }
+      const activeId = rule.activeResponseAlternativeId;
+      if (activeId !== undefined && (typeof activeId !== "string" || !alternativeIds.has(activeId))) return `${prefix}.activeResponseAlternativeId`;
+    } else if (rule.activeResponseAlternativeId !== undefined) {
+      return `${prefix}.activeResponseAlternativeId`;
+    }
     if (typeof rule.status !== "number" || !Number.isInteger(rule.status) || rule.status < 100 || rule.status > 599) return `${prefix}.status`;
     if (typeof rule.delayMs !== "number" || !Number.isInteger(rule.delayMs) || rule.delayMs < 0 || rule.delayMs > MAX_MOCK_DELAY_MS) return `${prefix}.delayMs`;
     if (!isRecord(rule.headers)) return `${prefix}.headers`;
@@ -146,8 +176,10 @@ export function getMockRulesValidationError(value: unknown): string | undefined 
     if (typeof rule.body !== "string") return `${prefix}.body`;
     const bodyBytes = utf8ByteLength(rule.body);
     if (bodyBytes > MAX_MOCK_RESPONSE_BODY_BYTES) return `${prefix}.body`;
-    totalBodyBytes += bodyBytes;
-    if (totalBodyBytes > MAX_MOCK_TOTAL_BODY_BYTES) return "mockRules";
+    if (!hasResponseAlternatives) {
+      totalBodyBytes += bodyBytes;
+      if (totalBodyBytes > MAX_MOCK_TOTAL_BODY_BYTES) return "mockRules";
+    }
   }
   return undefined;
 }

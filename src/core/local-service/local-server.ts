@@ -134,7 +134,11 @@ function errorMessage(error: unknown): string {
  * @returns 独立规则数组，headers 也完成一层复制。
  */
 function cloneMockRules(rules: readonly MockRule[] | undefined): MockRule[] {
-  return (rules ?? []).map((rule) => ({ ...rule, headers: { ...rule.headers } }));
+  return (rules ?? []).map((rule) => ({
+    ...rule,
+    headers: { ...rule.headers },
+    ...(rule.responseAlternatives === undefined ? {} : { responseAlternatives: rule.responseAlternatives.map((alternative) => ({ ...alternative })) }),
+  }));
 }
 
 function normalizeRemoteAddress(address: string | undefined): string {

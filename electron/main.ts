@@ -5,7 +5,7 @@ import { encryptDirectory } from "../src/core/encryption/encryptor";
 import { readEncryptionPreferences, saveEncryptionPreferences } from "../src/core/encryption/preferences";
 import { decryptDirectory as decryptDirectoryTree } from "../src/core/decryption/decryptor";
 import { readDecryptionPreferences, saveDecryptionPreferences } from "../src/core/decryption/preferences";
-import type { AppConfig, EncryptionMode, EncryptionProgress, LogEntry, ProxyInstanceSummary, UpdateState } from "../src/shared/contracts";
+import type { AppConfig, EncryptionMode, EncryptionProgress, LogEntry, ManualRequestConfig, ProxyInstanceSummary, TestIdCardResult, UpdateState } from "../src/shared/contracts";
 import { ConfigStore } from "../src/core/config/config-store";
 import { createDefaultConfig } from "../src/core/config/model";
 import { ForwardingServiceManager } from "../src/core/runtime/forwarding-service-manager";
@@ -15,6 +15,9 @@ import { createRendererSecurityPolicy, type RendererSecurityPolicy } from "./sec
 import { createSaveConfigHandler, createTrustedIpcHandler, type IpcHandler } from "./ipc";
 import { runLocalMockTest } from "./mock-test";
 import { createManualRequestLogEntry, extractManualLoginValues, ManualTcpRequestBridge, sendManualRequest } from "../src/core/request/manual-request";
+import { parseLocalServiceRouteAddress } from "../src/core/local-service/route-address";
+import { buildTestIdCardCustomerParams, isTestIdCardLoginRequest, parseTestIdCardCustomerInfo } from "../src/shared/test-id-card";
+import { formatManualRequestParams } from "../src/shared/manual-request";
 import { runResponseComparison } from "./response-compare";
 import { getLocalServiceTestRequestValidationError, getManualRequestConfigValidationError, getMockTestRequestValidationError, getResponseCompareRequestValidationError, isValidLocalServiceTestRequest, isValidManualRequestConfig, isValidMockTestRequest, isValidResponseCompareRequest } from "../src/shared/validation";
 import { createElectronUpdateAdapter, createUpdateService, type UpdateService } from "./update-service";
@@ -116,6 +119,40 @@ async function getExistingDirectoryPath(value: string | undefined): Promise<stri
 }
 
 function registerIpcHandlers(policy: RendererSecurityPolicy): void {
+  const sendTestIdCardCustomerRequest = async (
+    payload: ManualRequestConfig,
+    loginResponseBody: string,
+    loginValues: Record<string, string>,
+    timeoutMs: number,
+  ): Promise<TestIdCardResult> => {
+    try {
+      const params = buildTestIdCardCustomerParams(payload.paramsText, loginResponseBody, loginValues);
+      const paramsText = formatManualRequestParams(params);
+      const routeAddress = manager.getConfig().localService?.routeAddress.trim() ?? "";
+      const route = routeAddress === "" ? undefined : parseLocalServiceRouteAddress(routeAddress);
+      if (route?.error !== undefined) throw new Error(`本地服务器路由地址无效：${route.error}`);
+      const customerRequest: ManualRequestConfig = {
+        host: route?.route?.host ?? payload.host,
+        port: route?.route?.port ?? payload.port,
+        paramsText,
+        transport: route?.route === undefined ? payload.transport : route.route.transport === "http" ? "http" : "tzt",
+      };
+
+      const customerResult = await sendManualRequest(
+        { ...customerRequest, timeoutMs },
+        { tcpBridge: manualTcpBridge },
+      );
+      manager.recordLog(createManualRequestLogEntry(customerRequest, customerResult));
+      try {
+        return { ok: true, info: parseTestIdCardCustomerInfo(customerResult.body), durationMs: customerResult.durationMs };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : "客户信息解析失败", durationMs: customerResult.durationMs };
+      }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : "客户信息查询失败" };
+    }
+  };
+
   registerIpcHandler(policy, IPC_CHANNELS.getConfig, () => manager.getConfig());
   registerIpcHandler(policy, IPC_CHANNELS.getAppVersion, () => app.getVersion());
   registerIpcHandler(policy, IPC_CHANNELS.openOfficialWebsite, () => shell.openExternal(OFFICIAL_WEBSITE_URL));
@@ -405,19 +442,27 @@ function registerIpcHandlers(policy: RendererSecurityPolicy): void {
       return { ok: false, error: `Invalid request payload: ${getManualRequestConfigValidationError(payload) ?? "request"}` };
     }
     try {
+      const timeoutMs = manager.getConfig().server.timeoutMs;
       const result = await sendManualRequest(
-        { ...payload, timeoutMs: manager.getConfig().server.timeoutMs },
+        { ...payload, timeoutMs },
         { tcpBridge: manualTcpBridge },
       );
       let loginSuccess = false;
+      let loginValues: Record<string, string> | undefined;
       if (result.body !== undefined) {
-        const loginValues = extractManualLoginValues(payload.paramsText, result.body);
+        loginValues = extractManualLoginValues(payload.paramsText, result.body);
         if (loginValues !== undefined) {
           manager.mergeLocalValues(loginValues);
           loginSuccess = true;
         }
       }
       manager.recordLog(createManualRequestLogEntry(payload, result));
+
+      let testIdCard: Awaited<ReturnType<typeof sendTestIdCardCustomerRequest>> | undefined;
+      if (payload.generateTestIdCard === true && loginSuccess && isTestIdCardLoginRequest(payload.paramsText) && loginValues !== undefined) {
+        testIdCard = await sendTestIdCardCustomerRequest(payload, result.body ?? "", loginValues, timeoutMs);
+      }
+      if (testIdCard !== undefined) return { ok: true, ...result, loginSuccess, testIdCard };
       return { ok: true, ...result, loginSuccess };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : "请求失败" };

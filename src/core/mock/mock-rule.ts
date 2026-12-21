@@ -1,13 +1,13 @@
 import type { ServerResponse } from "node:http";
 import type { MockRule } from "../../shared/contracts";
-import { getMockRuleHeaders, mockRuleMatches } from "../../shared/mock-rules";
+import { getMockRuleHeaders, getMockRuleResponseBody, mockRuleMatches } from "../../shared/mock-rules";
 
 export function matchMockRule(rules: readonly MockRule[], method: string, pathname: string, params?: Record<string, string>): MockRule | undefined {
   return rules.find((rule) => mockRuleMatches(rule, method, pathname, params));
 }
 
-export function createMockResponseHead(rule: Pick<MockRule, "body" | "headers">): { headers: Record<string, string>; body: Buffer } {
-  const body = Buffer.from(rule.body, "utf8");
+export function createMockResponseHead(rule: Pick<MockRule, "body" | "headers"> & Partial<Pick<MockRule, "responseAlternatives" | "activeResponseAlternativeId">>): { headers: Record<string, string>; body: Buffer } {
+  const body = Buffer.from(getMockRuleResponseBody(rule), "utf8");
   return {
     headers: {
       ...getMockRuleHeaders(rule),

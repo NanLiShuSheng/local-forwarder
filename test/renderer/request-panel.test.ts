@@ -16,7 +16,7 @@ test("request page keeps endpoint fields, parameters and responses in the new wo
     readFile("src/renderer/components/RequestPage.tsx", "utf8"),
     readFile("src/renderer/styles.css", "utf8"),
   ]);
-  for (const label of ["目标主机", "端口", "协议", "请求参数", "应答内容", "发送请求", "TZT TCP", "HTTP /reqxml"]) {
+  for (const label of ["目标主机", "端口", "协议", "请求参数", "应答内容", "发送请求", "TZT TCP", "HTTP /reqxml", "生成测试证件"]) {
     assert.match(source, new RegExp(label));
   }
   assert.match(source, /className="lf-request-workspace"/);
@@ -31,12 +31,52 @@ test("request page keeps endpoint fields, parameters and responses in the new wo
   assert.match(source, /parseManualRequestParams/);
   assert.match(source, /onFillJson\(responseBody\)/);
   assert.match(source, /回填到 JSON 可视化/);
+  assert.match(source, /isTestIdCardLoginRequest/);
+  assert.match(source, /readTestIdCardPreference/);
+  assert.match(source, /writeTestIdCardPreference/);
+  assert.match(source, /aria-label="生成测试证件"/);
+  assert.match(source, /onPreviewTestIdCard/);
+  assert.match(source, /response\?\.testIdCard/);
   assert.match(source, /if \(!active\) return;/);
   assert.match(styles, /\.lf-endpoint-bar\s*\{[^}]*display:\s*grid;/);
   assert.match(styles, /\.lf-debug-grid\s*\{[^}]*grid-template-columns:/);
   assert.match(styles, /\.lf-app \.lf-request-textarea:focus\s*\{[^}]*box-shadow:\s*inset 0 0 0 2px var\(--accent\)/);
   assert.match(styles, /\.lf-btn\.primary\s*\{[^}]*background:\s*var\(--button-primary-background\)/);
   assert.match(styles, /@media \(max-width: 820px\)[\s\S]*?\.lf-debug-view \.request-endpoint/);
+});
+
+test("app opens the generated test identity preview after a successful customer-info query", async () => {
+  const [appSource, dialogSource, indexSource, styles] = await Promise.all([
+    readFile("src/renderer/App.tsx", "utf8"),
+    readFile("src/renderer/components/TestIdCardDialog.tsx", "utf8"),
+    readFile("src/renderer/index.html", "utf8"),
+    readFile("src/renderer/styles.css", "utf8"),
+  ]);
+  assert.match(appSource, /TestIdCardDialog/);
+  assert.match(appSource, /setTestIdCardPreview\(result\.testIdCard\)/);
+  assert.match(appSource, /onPreviewTestIdCard=\{setTestIdCardPreview\}/);
+  assert.match(dialogSource, /测试身份证人像面预览/);
+  assert.match(dialogSource, /测试身份证国徽面预览/);
+  assert.match(dialogSource, /测试身份证-正面\.png/);
+  assert.match(dialogSource, /测试身份证-背面\.png/);
+  assert.match(dialogSource, /测试身份证-合并\.png/);
+  assert.match(dialogSource, /back-long\.jpg/);
+  assert.match(dialogSource, /portraits\/man-connor\.png/);
+  assert.match(dialogSource, /portraits\/woman-kara\.png/);
+  assert.match(dialogSource, /drawImage\(portrait, 560, 72, 268, 375\)/);
+  assert.match(dialogSource, /TEXT_COLOR = "#0a0a0a"/);
+  assert.match(dialogSource, /FONT_FAMILY = "sans-serif"/);
+  assert.match(dialogSource, /ctx\.fillText\(birth\.month, Number\(birth\.month\) > 9 \? 305 : 315, 258\)/);
+  assert.match(dialogSource, /ctx\.fillText\("-", 534, 504\)/);
+  for (const label of ["姓名", "性别", "民族", "出生日期", "身份证号", "有效期起", "有效期止", "住址", "签发机关"]) {
+    assert.match(dialogSource, new RegExp(`<span>${label}</span>`));
+  }
+  assert.match(dialogSource, /className="lf-id-card-editor"/);
+  assert.match(dialogSource, /setRenderInfo\(\{ \.\.\.info \}\)/);
+  assert.match(dialogSource, /重新生成/);
+  assert.match(styles, /\.lf-id-card-editor\s*\{[^}]*display:\s*grid;/);
+  assert.match(styles, /\.lf-id-card-editor-field input:focus/);
+  assert.match(indexSource, /img-src 'self' data: blob:/);
 });
 
 test("request port remains editable when its draft is cleared", async () => {

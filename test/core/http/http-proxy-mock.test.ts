@@ -63,6 +63,35 @@ test("returns the first matching mock response with query-independent path match
   }
 });
 
+test("serves the active response alternative and switches it without restarting", async () => {
+  const alternatives = [
+    { id: "one", name: "版本一", body: "{\"variant\":\"one\"}" },
+    { id: "two", name: "版本二", body: "plain-two" },
+  ];
+  const configured = mockRule({
+    headers: {},
+    body: "{\"variant\":\"one\"}",
+    responseAlternatives: alternatives,
+    activeResponseAlternativeId: "one",
+  });
+  const proxy = new HttpProxy({ bindHost: "127.0.0.1", port: 0, rules: [], mockRules: [configured], timeoutMs: 500 });
+  try {
+    const address = await proxy.start();
+    alternatives[0]!.body = "caller-mutated";
+    const first = await request(address.port, "/api/user");
+    assert.equal(first.body.toString("utf8"), "{\"variant\":\"one\"}");
+    assert.equal(first.headers["content-type"], "application/json; charset=utf-8");
+
+    proxy.setMockRules([{ ...configured, activeResponseAlternativeId: "two", body: "plain-two" }]);
+    const second = await request(address.port, "/api/user");
+    assert.equal(second.statusCode, 200);
+    assert.equal(second.body.toString("utf8"), "plain-two");
+    assert.equal(second.headers["content-type"], "text/plain; charset=utf-8");
+  } finally {
+    await proxy.stop();
+  }
+});
+
 test("matches reqxml mocks by action and serviceId without matching other actions", async () => {
   const proxy = new HttpProxy({
     bindHost: "127.0.0.1",

@@ -190,7 +190,11 @@ function captureResponse(response: ServerResponse): ResponseCapture {
 }
 
 function cloneMockRules(rules: readonly MockRule[]): MockRule[] {
-  return rules.map((rule) => ({ ...rule, headers: { ...rule.headers } }));
+  return rules.map((rule) => ({
+    ...rule,
+    headers: { ...rule.headers },
+    ...(rule.responseAlternatives === undefined ? {} : { responseAlternatives: rule.responseAlternatives.map((alternative) => ({ ...alternative })) }),
+  }));
 }
 
 function truncateLogDetail(value: string, totalBytes = Buffer.byteLength(value, "utf8")): string {

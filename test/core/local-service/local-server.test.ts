@@ -251,6 +251,11 @@ test("local server answers matching HTTP requests from mock rules and applies ru
       delayMs: 0,
       headers: { "content-type": "application/json" },
       body: "{\"ErrorNo\":\"0\",\"Mock\":\"v1\"}",
+      responseAlternatives: [
+        { id: "v1", name: "版本一", body: "{\"ErrorNo\":\"0\",\"Mock\":\"v1\"}" },
+        { id: "v2", name: "版本二", body: "{\"ErrorNo\":\"0\",\"Mock\":\"v2\"}" },
+      ],
+      activeResponseAlternativeId: "v1",
     };
     server = new LocalServer({
       localService,
@@ -275,7 +280,13 @@ test("local server answers matching HTTP requests from mock rules and applies ru
     assert.deepEqual(JSON.parse(mockLog?.responseData ?? "{}"), { ErrorNo: "0", Mock: "v1" });
     assert.equal((JSON.parse(mockLog?.json ?? "{}") as Record<string, unknown>).mock, true);
 
-    server.setMockRules([{ ...mockRule, id: "local-mock-v2", status: 202, body: "{\"ErrorNo\":\"0\",\"Mock\":\"v2\"}" }]);
+    server.setMockRules([{
+      ...mockRule,
+      id: "local-mock-v2",
+      status: 202,
+      body: "{\"ErrorNo\":\"0\",\"Mock\":\"v2\"}",
+      activeResponseAlternativeId: "v2",
+    }]);
     const updated = await request(started.port, "POST", "/reqxml?Action=44050");
     assert.equal(updated.statusCode, 202);
     assert.deepEqual(JSON.parse(updated.body.toString("utf8")), { ErrorNo: "0", Mock: "v2" });

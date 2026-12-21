@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   compactMockRequestParams,
   formatMockRequestParams,
@@ -16,8 +16,12 @@ export interface MockPayloadEditorDialogProps {
   value: string;
   maxBytes: number;
   reqxmlMatch?: boolean;
+  hideHeader?: boolean;
+  topBar?: ReactNode;
+  footerStatus?: ReactNode;
+  onDraftChange?: (value: string) => void;
   onClose: () => void;
-  onApply: (value: string) => void;
+  onApply: (value: string) => boolean | void | Promise<boolean | void>;
 }
 
 function utf8ByteLength(value: string): number {
@@ -47,13 +51,15 @@ function requestParamCount(value: string): number {
   return compact.split(/[&\n]+/).map((part) => part.trim()).filter((part) => part !== "").length;
 }
 
-export function MockPayloadEditorDialog({ kind, title, subtitle, value, maxBytes, reqxmlMatch = false, onClose, onApply }: MockPayloadEditorDialogProps) {
+export function MockPayloadEditorDialog({ kind, title, subtitle, value, maxBytes, reqxmlMatch = false, hideHeader = false, topBar, footerStatus, onDraftChange, onClose, onApply }: MockPayloadEditorDialogProps) {
   const [draft, setDraft] = useState(value);
   const [formatError, setFormatError] = useState<string>();
+  const [applying, setApplying] = useState(false);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const onCloseRef = useRef(onClose);
+  const onDraftChangeRef = useRef(onDraftChange);
   const applyRef = useRef<() => void>(() => undefined);
   const bytes = utf8ByteLength(draft);
   const tooLarge = bytes > maxBytes;
@@ -72,19 +78,32 @@ export function MockPayloadEditorDialog({ kind, title, subtitle, value, maxBytes
   }, [onClose]);
 
   useEffect(() => {
+    onDraftChangeRef.current = onDraftChange;
+  }, [onDraftChange]);
+
+  useEffect(() => {
+    onDraftChangeRef.current?.(draft);
+  }, [draft]);
+
+  useEffect(() => {
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     textareaRef.current?.focus();
     textareaRef.current?.setSelectionRange(draft.length, draft.length);
     return () => previousFocusRef.current?.focus();
   }, []);
 
-  const applyChanges = () => {
-    if (tooLarge) return;
-    onApply(draft);
+  const applyChanges = async () => {
+    if (tooLarge || applying) return;
+    setApplying(true);
+    try {
+      await onApply(draft);
+    } finally {
+      setApplying(false);
+    }
   };
 
   useEffect(() => {
-    applyRef.current = applyChanges;
+    applyRef.current = () => { void applyChanges(); };
   });
 
   useEffect(() => {
@@ -122,16 +141,23 @@ export function MockPayloadEditorDialog({ kind, title, subtitle, value, maxBytes
   };
 
   return <div className="lf-quick-mock-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-    <section className="lf-quick-mock-dialog lf-mock-payload-dialog" role="dialog" aria-modal="true" aria-labelledby="lf-mock-payload-editor-title">
-      <header className="lf-quick-mock-head">
+    <section
+      className={`lf-quick-mock-dialog lf-mock-payload-dialog${hideHeader ? " lf-mock-response-editor-dialog" : ""}`}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={hideHeader ? undefined : "lf-mock-payload-editor-title"}
+      aria-label={hideHeader ? "编辑 Mock 应答及应答备选" : undefined}
+    >
+      {!hideHeader && <header className="lf-quick-mock-head">
         <span className="lf-quick-mock-icon"><WorkspaceIcon name="mock" /></span>
         <div className="lf-quick-mock-heading">
           <p>{kind === "request" ? "Mock 请求入参" : "Mock 应答数据"}</p>
           <h2 id="lf-mock-payload-editor-title">{kind === "request" ? "编辑请求入参" : "编辑应答数据"}</h2>
-          <p>{title} · {subtitle} · 应用后仍需保存规则才会持久化</p>
+          <p>{title} · {subtitle} · 应用后立即保存并生效</p>
         </div>
         <button ref={closeButtonRef} className="lf-quick-mock-close" type="button" aria-label="关闭 Mock 数据编辑器" onClick={onClose}>×</button>
-      </header>
+      </header>}
+      {topBar}
 
       <div className="lf-quick-mock-content lf-mock-payload-dialog-content">
         <div className="lf-mock-payload-editor-toolbar">
@@ -163,10 +189,10 @@ export function MockPayloadEditorDialog({ kind, title, subtitle, value, maxBytes
       </div>
 
       <footer className="lf-quick-mock-foot">
-        <span>Esc 关闭 · ⌘/Ctrl + Enter 应用 · 应用后再点击“保存规则”持久化</span>
+        {footerStatus ?? <span>{applying ? "正在保存并实时生效…" : "Esc 关闭 · ⌘/Ctrl + Enter 应用并保存"}</span>}
         <div className="lf-quick-mock-actions">
           <button className="lf-btn" type="button" onClick={onClose}>取消</button>
-          <button className="lf-btn primary" type="button" disabled={tooLarge} onClick={applyChanges}>应用修改</button>
+          <button className="lf-btn primary" type="button" disabled={tooLarge || applying} onClick={() => void applyChanges()}>{applying ? "保存中…" : "应用修改"}</button>
         </div>
       </footer>
     </section>

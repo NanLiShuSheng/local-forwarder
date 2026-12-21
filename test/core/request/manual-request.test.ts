@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import net from "node:net";
 import { createManualRequestLogEntry, extractManualLoginValues, formatTztResponse, ManualTcpRequestBridge, sendManualRequest } from "../../../src/core/request/manual-request";
-import { parseManualRequestParams } from "../../../src/shared/manual-request";
+import { formatManualRequestParams, parseManualRequestParams } from "../../../src/shared/manual-request";
 import { createTztCodec } from "../../../src/core/tcp/tzt-codec";
 
 function listen(server: http.Server): Promise<number> {
@@ -30,6 +30,12 @@ test("treats semicolon-prefixed lines as comments and keeps the last duplicate v
     Action: "100",
     account: "last",
   });
+});
+
+test("formats manual parameters one per line and round-trips lowercase action", () => {
+  const text = formatManualRequestParams({ action: "49055", serviceId: "esb.wwygt.zhcx.cxkhxx" });
+  assert.equal(text, "action=49055\nserviceId=esb.wwygt.zhcx.cxkhxx");
+  assert.deepEqual({ ...parseManualRequestParams(text) }, { action: "49055", serviceId: "esb.wwygt.zhcx.cxkhxx" });
 });
 
 test("formats TZT responses as readable key-value lines and expands Grid0", () => {

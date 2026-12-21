@@ -12,6 +12,12 @@ export interface ForwardRule {
 export type MockRuleMethod = "*" | "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 export type MockRuleMatchType = "exact" | "prefix";
 
+export interface MockResponseAlternative {
+  id: string;
+  name: string;
+  body: string;
+}
+
 export interface MockRule {
   id: string;
   name: string;
@@ -25,7 +31,11 @@ export interface MockRule {
   status: number;
   delayMs: number;
   headers: Record<string, string>;
+  /** 当前实际返回的应答正文；有备选时与当前备选保持同步。 */
   body: string;
+  /** 同一规则下可切换的多套应答正文；旧规则可继续只使用 body。 */
+  responseAlternatives?: MockResponseAlternative[];
+  activeResponseAlternativeId?: string;
 }
 
 export interface MockTestRequest {
@@ -48,6 +58,8 @@ export interface ManualRequestConfig {
   port: number;
   paramsText: string;
   transport?: "tzt" | "http";
+  /** 仅用于本次请求：action=100 登录成功后自动查询客户信息并生成测试证件。 */
+  generateTestIdCard?: boolean;
 }
 
 export interface ManualRequestResponse extends OperationResult {
@@ -56,7 +68,26 @@ export interface ManualRequestResponse extends OperationResult {
   body?: string;
   durationMs?: number;
   loginSuccess?: boolean;
+  testIdCard?: TestIdCardResult;
 }
+
+/** 测试证件使用的客户信息；字段来自登录后的 cxkhxx 客户信息查询应答。 */
+export interface TestIdCardInfo {
+  name: string;
+  idNumber: string;
+  address: string;
+  issuingAuthority: string;
+  birthDate: string;
+  validFrom: string;
+  validTo: string;
+  sex: "男" | "女" | "";
+  ethnicity: string;
+  customerNumber: string;
+}
+
+export type TestIdCardResult =
+  | { ok: true; info: TestIdCardInfo; durationMs?: number }
+  | { ok: false; error: string; durationMs?: number };
 
 export interface ResponseCompareRequest {
   aAddress: string;

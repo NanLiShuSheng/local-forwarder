@@ -1,7 +1,33 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { LogEntry, MockRule } from "../../src/shared/contracts";
-import { MAX_MOCK_REQUEST_PARAMS_BYTES, canCreateMockRuleFromLogEntry, compactMockRequestParams, createMockRuleDraftFromLogEntry, createMockRuleFromLogEntry, formatMockRequestParams, getMockRuleHeaders, hydrateMockRuleReqxmlInputs, mergeMockRulesForEnvironment, mockRuleMatches, normalizeMockRequestParams, reqxmlMatchFromRequestParams, syncMockRuleReqxmlMatch } from "../../src/shared/mock-rules";
+import {
+  DEFAULT_MOCK_RESPONSE_ALTERNATIVE_ID,
+  MAX_MOCK_REQUEST_PARAMS_BYTES,
+  MAX_MOCK_RESPONSE_ALTERNATIVES,
+  MAX_MOCK_TOTAL_BODY_BYTES,
+  canCreateMockRuleFromLogEntry,
+  compactMockRequestParams,
+  createMockRuleDraftFromLogEntry,
+  createMockRuleFromLogEntry,
+  formatMockRequestParams,
+  getActiveMockResponseAlternative,
+  getMockRuleHeaders,
+  getMockRuleResponseAlternatives,
+  getMockRuleResponseBody,
+  hydrateMockRuleReqxmlInputs,
+  isSameMockRuleTarget,
+  mergeMockRulesForEnvironment,
+  mockRuleMatches,
+  normalizeMockRequestParams,
+  normalizeMockRuleResponse,
+  reqxmlMatchFromRequestParams,
+  setActiveMockRuleResponseAlternative,
+  syncMockRuleReqxmlMatch,
+  updateActiveMockRuleResponseBody,
+  upsertQuickMockRule,
+  withMockRuleResponseAlternatives,
+} from "../../src/shared/mock-rules";
 import { getAppConfigValidationError, getMockTestRequestValidationError, getMockRulesValidationError } from "../../src/shared/validation";
 import { createDefaultConfig } from "../../src/core/config/model";
 
@@ -67,6 +93,140 @@ test("mock response headers filter transport-owned fields and add a safe JSON de
   assert.equal(getMockRuleHeaders({ body: "plain", headers: {} })["content-type"], "text/plain; charset=utf-8");
 });
 
+test("legacy mock rules project a default response alternative", () => {
+  const legacy = rule({ body: "legacy-response" });
+  assert.deepEqual(getMockRuleResponseAlternatives(legacy), [{
+    id: DEFAULT_MOCK_RESPONSE_ALTERNATIVE_ID,
+    name: "当前应答",
+    body: "legacy-response",
+  }]);
+  assert.equal(getActiveMockResponseAlternative(legacy).body, "legacy-response");
+  assert.equal(getMockRuleResponseBody(legacy), "legacy-response");
+  assert.equal(normalizeMockRuleResponse(legacy), legacy);
+});
+
+test("switches active response alternatives and keeps the legacy body mirror synchronized", () => {
+  const configured = rule({
+    body: "{\"variant\":\"one\"}",
+    headers: {},
+    responseAlternatives: [
+      { id: "one", name: "版本一", body: "{\"variant\":\"one\"}" },
+      { id: "two", name: "版本二", body: "plain-two" },
+    ],
+    activeResponseAlternativeId: "two",
+  });
+
+  assert.equal(getMockRuleResponseBody(configured), "plain-two");
+  assert.equal(getMockRuleHeaders(configured)["content-type"], "text/plain; charset=utf-8");
+
+  const switched = setActiveMockRuleResponseAlternative(configured, "one");
+  assert.equal(switched.activeResponseAlternativeId, "one");
+  assert.equal(switched.body, "{\"variant\":\"one\"}");
+  assert.equal(getMockRuleHeaders(switched)["content-type"], "application/json; charset=utf-8");
+  assert.equal(setActiveMockRuleResponseAlternative(configured, "missing"), configured);
+
+  const edited = updateActiveMockRuleResponseBody(switched, "{\"variant\":\"edited\"}");
+  assert.equal(edited.body, "{\"variant\":\"edited\"}");
+  assert.equal(edited.responseAlternatives?.[0]?.body, "{\"variant\":\"edited\"}");
+  assert.equal(edited.responseAlternatives?.[1]?.body, "plain-two");
+
+  const normalized = normalizeMockRuleResponse({ ...configured, activeResponseAlternativeId: "missing", body: "stale" });
+  assert.equal(normalized.activeResponseAlternativeId, "one");
+  assert.equal(normalized.body, "{\"variant\":\"one\"}");
+});
+
+test("applies a response alternative set without sharing caller-owned objects", () => {
+  const alternatives = [
+    { id: "a", name: "A", body: "body-a" },
+    { id: "b", name: "B", body: "body-b" },
+  ];
+  const applied = withMockRuleResponseAlternatives(rule({ body: "legacy" }), alternatives, "b");
+
+  assert.equal(applied.activeResponseAlternativeId, "b");
+  assert.equal(applied.body, "body-b");
+  assert.deepEqual(applied.responseAlternatives, alternatives);
+  assert.notEqual(applied.responseAlternatives, alternatives);
+  assert.notEqual(applied.responseAlternatives?.[0], alternatives[0]);
+
+  applied.responseAlternatives![0]!.body = "changed";
+  assert.equal(alternatives[0]?.body, "body-a");
+});
+
+test("quick mock merges the same request into one rule and activates a new response alternative", () => {
+  const existing = rule({ id: "existing", name: "用户信息", enabled: false, body: "{\"source\":\"manual\"}" });
+  const incoming = rule({ id: "activity", name: "GET /api/user", body: "{\"source\":\"activity\"}" });
+
+  const result = upsertQuickMockRule([existing], incoming, { alternativeId: "activity-response", alternativeName: "活动应答 · 10:00:00" });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.mode, "alternative-added");
+  assert.equal(result.rules.length, 1);
+  assert.equal(result.rule.id, "existing");
+  assert.equal(result.rule.name, "用户信息");
+  assert.equal(result.rule.enabled, true);
+  assert.deepEqual(result.rule.responseAlternatives?.map((alternative) => alternative.name), ["当前应答", "活动应答 · 10:00:00"]);
+  assert.equal(result.rule.activeResponseAlternativeId, "activity-response");
+  assert.equal(result.rule.body, "{\"source\":\"activity\"}");
+  assert.equal(result.rule.responseAlternatives?.[0]?.body, "{\"source\":\"manual\"}");
+  assert.equal(result.rules[0], result.rule);
+});
+
+test("quick mock reuses an equivalent JSON response alternative without adding a duplicate", () => {
+  const existing = rule({
+    body: "{\"source\":\"activity\"}",
+    responseAlternatives: [
+      { id: "manual", name: "手工应答", body: "{\"source\":\"manual\"}" },
+      { id: "activity", name: "活动应答 · 09:00:00", body: "{\"source\":\"activity\"}" },
+    ],
+    activeResponseAlternativeId: "manual",
+  });
+  const incoming = rule({ id: "activity-again", body: "{\n  \"source\": \"activity\"\n}" });
+
+  const result = upsertQuickMockRule([existing], incoming, { alternativeName: "活动应答 · 10:00:00" });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.mode, "alternative-selected");
+  assert.equal(result.rule.responseAlternatives?.length, 2);
+  assert.equal(result.rule.activeResponseAlternativeId, "activity");
+  assert.equal(result.rule.body, "{\"source\":\"activity\"}");
+});
+
+test("quick mock merges reqxml by action and serviceId instead of request timestamp fields", () => {
+  const existing = rule({
+    id: "reqxml-187",
+    method: "POST",
+    match: "/reqxml",
+    reqxmlAction: "187",
+    reqxmlServiceId: "esb.customer.detail",
+    body: "{\"customer\":\"old\"}",
+  });
+  const sameRequest = rule({
+    id: "activity-187",
+    method: "POST",
+    match: "/reqxml",
+    reqxmlAction: "187",
+    reqxmlServiceId: "esb.customer.detail",
+    requestParams: "action=187\nserviceId=esb.customer.detail\nreqno=1766370000000",
+    body: "{\"customer\":\"new\"}",
+  });
+  const differentAction = { ...sameRequest, id: "activity-188", reqxmlAction: "188", body: "{\"customer\":\"other\"}" };
+
+  assert.equal(isSameMockRuleTarget(existing, sameRequest), true);
+  assert.equal(isSameMockRuleTarget(existing, differentAction), false);
+  const merged = upsertQuickMockRule([existing], sameRequest, { alternativeId: "response-187", alternativeName: "活动应答 · 10:10:00" });
+  assert.equal(merged.ok, true);
+  if (merged.ok) assert.equal(merged.rules.length, 1);
+
+  const created = upsertQuickMockRule([existing], differentAction, { alternativeId: "response-188", alternativeName: "活动应答 · 10:11:00" });
+  assert.equal(created.ok, true);
+  if (created.ok) {
+    assert.equal(created.mode, "created");
+    assert.deepEqual(created.rules.map((entry) => entry.id), ["activity-188", "reqxml-187"]);
+  }
+});
+
 test("mock request parameters keep only request data and can be formatted by parameter", () => {
   const raw = "POST /reqxml\n\nintactToServer=%24IntactToServer&action=49055&serviceId=esb.wwygt.cxyw.jyqxsdxpp";
   const normalized = "intactToServer=%24IntactToServer&action=49055&serviceId=esb.wwygt.cxyw.jyqxsdxpp";
@@ -119,13 +279,24 @@ test("extracts reqxml identity from request parameters and keeps it synchronized
 
 test("merges source mock rules by id and preserves target-only rules", () => {
   const source = [
-    rule({ id: "A", body: "source-a", headers: { "x-source": "a" } }),
+    rule({
+      id: "A",
+      body: "source-a",
+      headers: { "x-source": "a" },
+      responseAlternatives: [{ id: "source-variant", name: "源应答", body: "source-a" }],
+      activeResponseAlternativeId: "source-variant",
+    }),
     rule({ id: "B", body: "source-b" }),
     rule({ id: "C", body: "source-c" }),
   ];
   const target = [
     rule({ id: "B", body: "target-b", enabled: false }),
-    rule({ id: "X", body: "target-x" }),
+    rule({
+      id: "X",
+      body: "target-x",
+      responseAlternatives: [{ id: "target-variant", name: "目标应答", body: "target-x" }],
+      activeResponseAlternativeId: "target-variant",
+    }),
   ];
 
   const merged = mergeMockRulesForEnvironment(source, target);
@@ -136,11 +307,17 @@ test("merges source mock rules by id and preserves target-only rules", () => {
   assert.equal(merged[3]?.body, "target-x");
   assert.notEqual(merged[0], source[0]);
   assert.notEqual(merged[0]?.headers, source[0]?.headers);
+  assert.notEqual(merged[0]?.responseAlternatives, source[0]?.responseAlternatives);
+  assert.notEqual(merged[0]?.responseAlternatives?.[0], source[0]?.responseAlternatives?.[0]);
   assert.notEqual(merged[3], target[1]);
+  assert.notEqual(merged[3]?.responseAlternatives?.[0], target[1]?.responseAlternatives?.[0]);
 
   merged[0]!.headers["x-source"] = "changed";
+  merged[0]!.responseAlternatives![0]!.body = "changed";
   merged[3]!.body = "changed";
   assert.equal(source[0]?.headers["x-source"], "a");
+  assert.equal(source[0]?.responseAlternatives?.[0]?.body, "source-a");
+  assert.equal(target[1]?.responseAlternatives?.[0]?.body, "target-x");
   assert.equal(target[1]?.body, "target-x");
 });
 
@@ -227,6 +404,24 @@ test("configuration validation accepts optional mockRules and rejects unsafe def
   assert.equal(getMockRulesValidationError([rule({ headers: { connection: "close" } })]), "mockRules[0].headers.connection");
   assert.equal(getMockRulesValidationError([rule(), rule()]), "mockRules[1].id");
   assert.equal(getMockRulesValidationError([rule({ body: "x".repeat(256 * 1024 + 1) })]), "mockRules[0].body");
+  const alternatives = [
+    { id: "success", name: "成功", body: "{\"ErrorNo\":\"0\"}" },
+    { id: "failure", name: "失败", body: "{\"ErrorNo\":\"1\"}" },
+  ];
+  assert.equal(getMockRulesValidationError([rule({ responseAlternatives: alternatives, activeResponseAlternativeId: "failure" })]), undefined);
+  assert.equal(getMockRulesValidationError([rule({ responseAlternatives: [], activeResponseAlternativeId: "success" })]), "mockRules[0].responseAlternatives");
+  assert.equal(getMockRulesValidationError([rule({ responseAlternatives: alternatives, activeResponseAlternativeId: "missing" })]), "mockRules[0].activeResponseAlternativeId");
+  assert.equal(getMockRulesValidationError([rule({ activeResponseAlternativeId: "success" })]), "mockRules[0].activeResponseAlternativeId");
+  assert.equal(getMockRulesValidationError([rule({ responseAlternatives: [alternatives[0]!, { ...alternatives[1]!, id: "success" }] })]), "mockRules[0].responseAlternatives[1].id");
+  assert.equal(getMockRulesValidationError([rule({ responseAlternatives: [{ ...alternatives[0]!, name: " " }] })]), "mockRules[0].responseAlternatives[0].name");
+  assert.equal(getMockRulesValidationError([rule({ responseAlternatives: [alternatives[0]!, { ...alternatives[1]!, name: "成功" }] })]), "mockRules[0].responseAlternatives[1].name");
+  assert.equal(getMockRulesValidationError([rule({ responseAlternatives: Array.from({ length: MAX_MOCK_RESPONSE_ALTERNATIVES + 1 }, (_, index) => ({ id: `response-${index}`, name: `应答 ${index}`, body: "{}" })) })]), "mockRules[0].responseAlternatives");
+  const largeBody = "x".repeat(Math.floor(MAX_MOCK_TOTAL_BODY_BYTES / 2));
+  assert.equal(getMockRulesValidationError([rule({ responseAlternatives: [
+    { id: "one", name: "一", body: largeBody },
+    { id: "two", name: "二", body: largeBody },
+    { id: "three", name: "三", body: largeBody },
+  ] })]), "mockRules");
   assert.equal(getMockTestRequestValidationError({ method: "GET", path: "/api/user" }), undefined);
   assert.equal(getMockTestRequestValidationError({ method: "*", path: "/api/user" }), "mockTest.method");
   assert.equal(getMockTestRequestValidationError({ method: "GET", path: "api/user" }), "mockTest.path");

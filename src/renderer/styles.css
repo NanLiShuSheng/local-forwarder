@@ -2482,6 +2482,53 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .lf-response-table span { color: var(--text-muted); font-family: var(--lf-mono); }
 .lf-response-table code { color: var(--text-secondary); font-family: var(--lf-mono); overflow-wrap: anywhere; }
 
+.lf-test-id-card-option { display: flex; align-items: flex-start; gap: 9px; margin: 0; padding: 8px 12px; border-bottom: 1px solid var(--border-subtle); color: var(--text-secondary); background: color-mix(in srgb, var(--accent-soft) 55%, transparent); cursor: pointer; }
+.lf-test-id-card-option:hover { background: var(--accent-soft); }
+.lf-test-id-card-option input { width: 15px; height: 15px; flex: 0 0 auto; margin: 2px 0 0; cursor: pointer; }
+.lf-test-id-card-option span { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.lf-test-id-card-option strong { color: var(--text-primary); font-size: 12px; font-weight: 650; }
+.lf-test-id-card-option small { color: var(--text-subtle); font-size: 11px; line-height: 1.45; }
+
+.lf-id-card-overlay { position: fixed; z-index: 112; inset: 0; display: grid; place-items: center; padding: 30px 34px; background: rgb(1 4 9 / 76%); backdrop-filter: blur(8px); }
+.lf-id-card-dialog { width: min(1320px, 100%); max-height: min(930px, 100%); min-height: 0; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--lf-line-strong); border-radius: 15px; background: var(--panel-background); box-shadow: 0 34px 100px var(--shadow-strong), 0 1px 0 rgb(255 255 255 / 4%) inset; animation: lf-activity-detail-in 180ms ease-out both; }
+.lf-id-card-head { flex: 0 0 auto; display: flex; align-items: flex-start; gap: 18px; padding: 18px 20px 14px; border-bottom: 1px solid var(--border-subtle); background: linear-gradient(120deg, var(--accent-soft), transparent 46%), var(--panel-background); }
+.lf-id-card-heading { min-width: 0; flex: 1; }
+.lf-id-card-kicker { display: block; margin-bottom: 4px; color: var(--accent-hover); font: 650 11px var(--lf-mono); letter-spacing: .11em; text-transform: uppercase; }
+.lf-id-card-heading h2 { margin: 0; color: var(--text-primary); font-size: 18px; font-weight: 680; letter-spacing: -.017em; }
+.lf-id-card-heading p { margin: 5px 0 0; color: var(--text-subtle); font-size: 11.5px; }
+.lf-id-card-head-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 9px; }
+.lf-id-card-customer { height: 30px; display: inline-flex; align-items: center; border: 1px solid var(--lf-accent-line); border-radius: 7px; padding: 0 9px; color: var(--accent-hover); background: var(--accent-soft); font: 600 11.5px var(--lf-mono); white-space: nowrap; }
+.lf-id-card-body { min-height: 0; flex: 1 1 auto; overflow: auto; padding: 16px 18px 18px; }
+.lf-id-card-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.lf-id-card-preview { min-width: 0; margin: 0; overflow: hidden; border: 1px solid var(--border-default); border-radius: 11px; background: var(--lf-panel-2); }
+.lf-id-card-preview img { width: 100%; height: auto; display: block; background: #eef2f4; }
+.lf-id-card-preview figcaption { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; color: var(--text-subtle); font-size: 11px; }
+.lf-id-card-editor { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.lf-id-card-editor-field { min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.lf-id-card-editor-field.wide { grid-column: 1 / -1; }
+.lf-id-card-editor-field.span-2 { grid-column: span 2; }
+.lf-id-card-editor-field > span { color: var(--text-subtle); font-size: 11px; }
+.lf-id-card-editor-field input,
+.lf-id-card-editor-field textarea { width: 100%; min-width: 0; border: 1px solid var(--border-input); border-radius: 7px; padding: 0 9px; color: var(--text-primary); background: var(--lf-panel-2); outline: none; font: 11.5px var(--lf-mono); }
+.lf-id-card-editor-field input { height: 31px; }
+.lf-id-card-editor-field textarea { min-height: 54px; padding: 7px 9px; line-height: 1.5; resize: vertical; }
+.lf-id-card-editor-field input:focus,
+.lf-id-card-editor-field textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--lf-accent-ring); }
+.lf-id-card-editor-field .h5-select { width: 100%; }
+.lf-id-card-editor-field .h5-select-trigger { height: 31px; border-radius: 7px; background: var(--lf-panel-2); font: 11.5px var(--lf-mono); }
+.lf-id-card-editor-actions { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; margin-top: 2px; }
+.lf-id-card-editor-actions > span { flex: 1 1 auto; color: var(--text-subtle); font-size: 11px; }
+.lf-id-card-loading,
+.lf-id-card-error { min-height: 260px; display: grid; place-items: center; border: 1px dashed var(--border-default); border-radius: 11px; color: var(--text-subtle); background: var(--lf-panel-2); font-size: 12.5px; }
+.lf-id-card-error { border-color: var(--lf-danger-line); color: var(--danger); background: var(--lf-danger-soft); }
+.lf-id-card-foot { flex: 0 0 auto; display: flex; align-items: center; flex-wrap: wrap; gap: 7px; padding: 11px 18px; border-top: 1px solid var(--border-subtle); color: var(--text-subtle); font-size: 11px; }
+.lf-id-card-foot-spacer { flex: 1 1 auto; }
+
+@media (max-width: 980px) {
+  .lf-id-card-grid { grid-template-columns: minmax(0, 1fr); }
+  .lf-id-card-editor { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 /* Unified data browser */
 .lf-data-shell { overflow: hidden; }
 .lf-data-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 50px; padding: 0 12px; border-bottom: 1px solid var(--border-subtle); }
@@ -2754,6 +2801,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .lf-mock-payload-card-title strong { color: var(--text-secondary); font-size: 11.5px; font-weight: 650; }
 .lf-mock-payload-card-title span { color: var(--text-subtle); font-size: 11px; }
 .lf-mock-payload-card-head .lf-btn { height: 28px; flex: 0 0 auto; padding: 0 10px; font-size: 11.5px; }
+.lf-mock-response-actions { min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: 7px; flex-wrap: wrap; }
 .lf-mock-payload-preview { max-height: 86px; overflow: hidden; margin: 0; border-top: 1px solid var(--border-subtle); padding: 8px 11px; color: var(--text-secondary); background: var(--code-background); font: 11.5px/1.6 var(--lf-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .lf-mock-payload-preview.empty { color: var(--text-subtle); }
 .lf-mock-payload-foot { min-height: 28px; display: flex; align-items: center; gap: 9px 12px; flex-wrap: wrap; border-top: 1px solid var(--border-subtle); padding: 5px 10px; color: var(--text-subtle); font-size: 11px; }
@@ -2815,6 +2863,42 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .lf-mock-payload-identity code { border-radius: 5px; padding: 2px 6px; color: var(--text-secondary); background: var(--panel-background); font: 11px var(--lf-mono); }
 .lf-mock-payload-identity small { color: var(--text-subtle); font-size: 11px; }
 .lf-mock-payload-editor-hint { margin: 8px 0 0; color: var(--text-subtle); font-size: 11.5px; line-height: 1.5; }
+
+/* Mock response alternatives embedded in the response editor */
+.lf-mock-response-alt-bar { flex: 0 0 auto; display: grid; grid-template-columns: 116px minmax(0, 1fr) auto; align-items: center; gap: 12px; border-bottom: 1px solid var(--border-subtle); padding: 10px 16px; background: linear-gradient(90deg, var(--accent-soft), transparent 42%), var(--lf-panel-2); }
+.lf-mock-response-alt-label { min-width: 0; }
+.lf-mock-response-alt-label strong { display: block; color: var(--text-secondary); font-size: 11.5px; font-weight: 650; letter-spacing: .01em; }
+.lf-mock-response-alt-label span { display: block; margin-top: 4px; color: var(--text-subtle); font: 11px var(--lf-mono); }
+.lf-mock-response-alt-strip { min-width: 0; display: flex; align-items: center; gap: 7px; }
+.lf-mock-response-alt-tabs { min-width: 0; flex: 1; display: flex; align-items: center; gap: 7px; overflow-x: auto; padding: 1px; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+.lf-mock-response-alt-tab { height: 52px; min-width: 130px; max-width: 188px; flex: 1 1 156px; display: grid; grid-template-columns: 8px minmax(0, 1fr); align-items: center; gap: 9px; border: 1px solid var(--border-default); border-radius: 9px; padding: 0 10px; color: var(--text-subtle); background: var(--panel-background); cursor: pointer; outline: none; transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease; }
+.lf-mock-response-alt-tab:hover { border-color: var(--border-strong); color: var(--text-secondary); background: var(--surface-hover-background); }
+.lf-mock-response-alt-tab:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 2px var(--lf-accent-ring); }
+.lf-mock-response-alt-tab.selected { border-color: var(--lf-accent-line); color: var(--text-primary); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--lf-accent-line); }
+.lf-mock-response-alt-dot { width: 7px; height: 7px; display: block; border: 1px solid var(--border-strong); border-radius: 50%; background: var(--panel-background); }
+.lf-mock-response-alt-tab.current .lf-mock-response-alt-dot { border-color: var(--accent); background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.lf-mock-response-alt-copy { min-width: 0; display: grid; gap: 4px; }
+.lf-mock-response-alt-name { min-width: 0; display: flex; align-items: center; gap: 5px; }
+.lf-mock-response-alt-name strong { min-width: 0; overflow: hidden; color: inherit; font-size: 11.5px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.lf-mock-response-alt-current { flex: 0 0 auto; border-radius: 999px; padding: 1px 5px; color: var(--accent-hover); background: var(--accent-soft); font-size: 11px; font-weight: 700; }
+.lf-mock-response-alt-edit { width: 18px; height: 18px; flex: 0 0 auto; display: grid; place-items: center; border: 0; border-radius: 4px; padding: 0; color: var(--text-subtle); background: transparent; }
+.lf-mock-response-alt-edit .lf-icon { width: 11px; height: 11px; }
+.lf-mock-response-alt-edit:hover { color: var(--accent-hover); background: var(--surface-hover-background); }
+.lf-mock-response-alt-rename { min-width: 0; width: 100%; height: 23px; border: 1px solid var(--accent); border-radius: 5px; padding: 0 5px; color: var(--text-primary); background: var(--input-background); font: 600 11px var(--ui-font, inherit); outline: none; }
+.lf-mock-response-alt-meta { overflow: hidden; color: var(--text-subtle); font: 11px var(--lf-mono); text-overflow: ellipsis; white-space: nowrap; }
+.lf-mock-response-alt-tab.selected .lf-mock-response-alt-meta { color: var(--text-secondary); }
+.lf-mock-response-alt-add { height: 40px; flex: 0 0 auto; border: 1px dashed var(--border-strong); border-radius: 8px; padding: 0 10px; color: var(--text-subtle); background: transparent; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.lf-mock-response-alt-add:hover:not(:disabled) { border-color: var(--lf-accent-line); color: var(--accent-hover); background: var(--accent-soft); }
+.lf-mock-response-alt-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.lf-mock-response-alt-actions .lf-btn { height: 30px; padding: 0 9px; white-space: nowrap; }
+.lf-mock-response-alt-setcurrent { border-color: var(--lf-accent-line); color: var(--accent-hover); background: var(--accent-soft); }
+.lf-mock-response-alt-error { grid-column: 1 / -1; margin: -2px 0 0; color: var(--danger); font-size: 11px; line-height: 1.45; }
+.lf-mock-response-editor-foot-status { min-width: 0; flex: 1; display: flex; align-items: center; gap: 4px 9px; flex-wrap: wrap; color: var(--text-subtle); font-size: 11px; line-height: 1.45; }
+.lf-mock-response-editor-foot-status > span { color: var(--text-secondary); }
+.lf-mock-response-editor-foot-status code { border-radius: 4px; padding: 1px 5px; color: var(--accent-hover); background: var(--accent-soft); font: 11px var(--lf-mono); }
+.lf-mock-response-editor-foot-status em { color: var(--text-subtle); font-size: 11px; font-style: normal; }
+.lf-mock-response-editor-foot-status small { color: var(--text-subtle); font-size: 11px; }
+.lf-mock-payload-dialog.lf-mock-response-editor-dialog { width: min(1520px, 100%); }
 
 /* Mock response JSON tree editor */
 .lf-mock-json-editor-overlay { position: fixed; z-index: 120; inset: 0; display: grid; place-items: center; padding: 24px; background: rgb(1 4 9 / 76%); backdrop-filter: blur(7px); }

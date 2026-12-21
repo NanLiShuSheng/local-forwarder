@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { jsonPreviewType, type JsonPreviewType, type JsonPreviewValue } from "../../shared/json-preview";
 import {
   addJsonTreeArrayItem,
@@ -31,8 +31,12 @@ export interface MockJsonTreeEditorDialogProps {
   title: string;
   subtitle: string;
   body: string;
+  hideHeader?: boolean;
+  topBar?: ReactNode;
+  footerStatus?: ReactNode;
+  onDraftChange?: (value: string) => void;
   onClose: () => void;
-  onApply: (formattedBody: string) => void;
+  onApply: (formattedBody: string) => boolean | void | Promise<boolean | void>;
 }
 
 type EditorMode = "tree" | "source";
@@ -93,7 +97,7 @@ async function copyText(text: string): Promise<void> {
   }
 }
 
-export function MockJsonTreeEditorDialog({ title, subtitle, body, onClose, onApply }: MockJsonTreeEditorDialogProps) {
+export function MockJsonTreeEditorDialog({ title, subtitle, body, hideHeader = false, topBar, footerStatus, onDraftChange, onClose, onApply }: MockJsonTreeEditorDialogProps) {
   const parsedDocument = useMemo(() => parseJsonTreeDocument(body), [body]);
   const initialCanonical = useMemo(() => parsedDocument.ok ? JSON.stringify(parsedDocument.value) : body, [body, parsedDocument]);
   const [mode, setMode] = useState<EditorMode>(parsedDocument.ok ? "tree" : "source");
@@ -112,10 +116,12 @@ export function MockJsonTreeEditorDialog({ title, subtitle, body, onClose, onApp
   const [replaceError, setReplaceError] = useState<string | undefined>();
   const [inspectorRevision, setInspectorRevision] = useState(0);
   const [copied, setCopied] = useState<string | undefined>();
+  const [applying, setApplying] = useState(false);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const valueInputRef = useRef<HTMLTextAreaElement | null>(null);
   const onCloseRef = useRef(onClose);
+  const onDraftChangeRef = useRef(onDraftChange);
   const applyRef = useRef<() => void>(() => undefined);
 
   const selectedPathLabel = formatJsonTreePath(selectedPath);
@@ -158,6 +164,14 @@ export function MockJsonTreeEditorDialog({ title, subtitle, body, onClose, onApp
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
+
+  useEffect(() => {
+    onDraftChangeRef.current = onDraftChange;
+  }, [onDraftChange]);
+
+  useEffect(() => {
+    onDraftChangeRef.current?.(currentCanonical);
+  }, [currentCanonical]);
 
   useEffect(() => {
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -342,24 +356,32 @@ export function MockJsonTreeEditorDialog({ title, subtitle, body, onClose, onApp
     setMode("source");
   };
 
-  const applyChanges = () => {
+  const applyChanges = async () => {
+    if (applying) return;
+    let formattedBody: string;
     if (mode === "source") {
       const parsed = parseJsonTreeDocument(sourceText);
       if (!parsed.ok) {
         setSourceError(parsed.error);
         return;
       }
-      onApply(parsed.formatted);
-      return;
+      formattedBody = parsed.formatted;
+    } else {
+      if (draft === undefined || valueError !== undefined || keyError !== undefined) return;
+      const committedDraft = commitKeyEdit(draft);
+      if (committedDraft === undefined) return;
+      formattedBody = JSON.stringify(committedDraft, null, 2);
     }
-    if (draft === undefined || valueError !== undefined || keyError !== undefined) return;
-    const committedDraft = commitKeyEdit(draft);
-    if (committedDraft === undefined) return;
-    onApply(JSON.stringify(committedDraft, null, 2));
+    setApplying(true);
+    try {
+      await onApply(formattedBody);
+    } finally {
+      setApplying(false);
+    }
   };
 
   useEffect(() => {
-    applyRef.current = applyChanges;
+    applyRef.current = () => { void applyChanges(); };
   });
 
   useEffect(() => {
@@ -434,8 +456,14 @@ export function MockJsonTreeEditorDialog({ title, subtitle, body, onClose, onApp
     : draft === undefined || valueError !== undefined || keyError !== undefined;
 
   return <div className="lf-mock-json-editor-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-    <section className="lf-mock-json-editor-dialog" role="dialog" aria-modal="true" aria-labelledby="lf-mock-json-editor-title">
-      <header className="lf-mock-json-editor-head">
+    <section
+      className={`lf-mock-json-editor-dialog${hideHeader ? " lf-mock-response-editor-dialog" : ""}`}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={hideHeader ? undefined : "lf-mock-json-editor-title"}
+      aria-label={hideHeader ? "编辑 Mock 应答及应答备选" : undefined}
+    >
+      {!hideHeader && <header className="lf-mock-json-editor-head">
         <div className="lf-mock-json-editor-icon"><WorkspaceIcon name="mock" /></div>
         <div className="lf-mock-json-editor-heading">
           <p>Mock 响应体 · 树形编辑</p>
@@ -443,7 +471,8 @@ export function MockJsonTreeEditorDialog({ title, subtitle, body, onClose, onApp
           <span>{subtitle} · {displayedNodeCount.toLocaleString("zh-CN")} 个节点{modified ? " · 已修改" : ""}</span>
         </div>
         <button ref={closeButtonRef} className="lf-mock-json-editor-close" type="button" aria-label="关闭树形编辑器" onClick={onClose}>×</button>
-      </header>
+      </header>}
+      {topBar}
 
       <div className="lf-mock-json-editor-toolbar">
         <div className="lf-mock-json-editor-modes" role="tablist" aria-label="响应体编辑模式">
@@ -563,10 +592,10 @@ export function MockJsonTreeEditorDialog({ title, subtitle, body, onClose, onApp
       </div>}
 
       <footer className="lf-mock-json-editor-foot">
-        <span>Esc 关闭 · ⌘/Ctrl + Enter 应用 · 应用后仍需点击“保存规则”才会持久化</span>
+        {footerStatus ?? <span>{applying ? "正在保存并实时生效…" : "Esc 关闭 · ⌘/Ctrl + Enter 应用并保存"}</span>}
         <div>
           <button className="lf-btn" type="button" onClick={onClose}>取消</button>
-          <button className="lf-btn primary" type="button" disabled={applyDisabled} onClick={applyChanges}>应用修改</button>
+          <button className="lf-btn primary" type="button" disabled={applyDisabled || applying} onClick={() => void applyChanges()}>{applying ? "保存中…" : "应用修改"}</button>
         </div>
       </footer>
     </section>

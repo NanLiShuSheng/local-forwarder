@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { AppConfig, CopyMockRulesResult, MockRule, MockRuleMethod, ProxyInstanceSummary, RuntimeStatus } from "../../shared/contracts";
+import type { AppConfig, CopyMockRulesResult, MockResponseAlternative, MockRule, MockRuleMethod, ProxyInstanceSummary, RuntimeStatus } from "../../shared/contracts";
 import { countJsonTreeNode } from "../../shared/json-tree-editor";
 import {
   MAX_MOCK_DELAY_MS,
@@ -9,11 +9,15 @@ import {
   compactMockRequestParams,
   formatMockBodyForEditing,
   formatMockRequestParams,
+  getActiveMockResponseAlternative,
+  getMockRuleResponseAlternatives,
   hydrateMockRuleReqxmlInputs,
   isJsonText,
   isReqxmlMockPath,
   isReservedMockPath,
+  normalizeMockRuleResponse,
   syncMockRuleReqxmlMatch,
+  withMockRuleResponseAlternatives,
 } from "../../shared/mock-rules";
 import { getMockRulesValidationError } from "../../shared/validation";
 import { mergePersistedMockRules } from "../mock-rule-sync";
@@ -21,8 +25,8 @@ import { trackUsage } from "../usage-tracking";
 import type { WorkspaceRoute } from "../workspace-navigation";
 import { H5Select } from "./H5Select";
 import { CopyMockDialog } from "./CopyMockDialog";
-import { MockJsonTreeEditorDialog } from "./MockJsonTreeEditorDialog";
 import { MockPayloadEditorDialog } from "./MockPayloadEditorDialog";
+import { MockResponseEditorDialog } from "./MockResponseEditorDialog";
 import { QuickMockDialog } from "./QuickMockDialog";
 import { useToast } from "./ToastProvider";
 import { WorkspaceIcon } from "./WorkspaceChrome";
@@ -89,7 +93,7 @@ export function mockRuleListLabel(rule: Pick<MockRule, "name" | "method" | "matc
 
 function cloneRules(rules: readonly MockRule[]): MockRule[] {
   return rules.map((rule) => {
-    const hydrated = hydrateMockRuleReqxmlInputs(rule);
+    const hydrated = normalizeMockRuleResponse(hydrateMockRuleReqxmlInputs(rule));
     return {
       ...hydrated,
       headers: { ...hydrated.headers },
@@ -166,7 +170,7 @@ function methodClass(method: MockRuleMethod): string {
 }
 
 function contentTypeFor(rule: MockRule): string {
-  return rule.headers["content-type"] ?? rule.headers["Content-Type"] ?? (isJsonText(rule.body) ? "application/json; charset=utf-8" : "text/plain; charset=utf-8");
+  return rule.headers["content-type"] ?? rule.headers["Content-Type"] ?? (isJsonText(getActiveMockResponseAlternative(rule).body) ? "application/json; charset=utf-8" : "text/plain; charset=utf-8");
 }
 
 function NumberInput({ value, min, max, label, suffix, onCommit }: { value: number; min: number; max: number; label: string; suffix?: string; onCommit: (value: number) => void }) {
@@ -232,8 +236,11 @@ export function MockPage({ config, status, instanceId, instanceName, instances, 
   const reservedPath = selected !== undefined && isReservedMockPath(selected.match);
   const reqxmlMatch = selected !== undefined && isReqxmlMockPath(selected.match);
   const requestSummary = summarizeMockRequestParams(selected?.requestParams);
-  const responseSummary = summarizeMockResponseBody(selected?.body ?? "");
-  const responseIsJson = selected !== undefined && isJsonText(selected.body);
+  const responseAlternatives = selected === undefined ? [] : getMockRuleResponseAlternatives(selected);
+  const activeResponseAlternative = selected === undefined ? undefined : getActiveMockResponseAlternative(selected);
+  const activeResponseBody = activeResponseAlternative?.body ?? "";
+  const responseSummary = summarizeMockResponseBody(activeResponseBody);
+  const responseIsJson = isJsonText(activeResponseBody);
 
   useEffect(() => {
     setRequestEditorOpen(false);
@@ -278,10 +285,14 @@ export function MockPage({ config, status, instanceId, instanceName, instances, 
     }
   };
 
-  const saveDraft = async () => {
-    const saved = await saveRules(rules);
+  const persistRules = async (nextRules: MockRule[], successMessage: string): Promise<boolean> => {
+    const saved = await saveRules(nextRules, successMessage);
     trackUsage("mock_save", saved ? "success" : "failure");
     return saved;
+  };
+
+  const saveDraft = async () => {
+    return persistRules(rules, "Mock 规则已保存");
   };
 
   const copyRulesToEnvironments = async (targetIds: string[]): Promise<CopyMockRulesResult> => {
@@ -407,18 +418,28 @@ export function MockPage({ config, status, instanceId, instanceName, instances, 
     updateSelected({ headers });
   };
 
-  const applyRequestParams = (value: string) => {
-    if (selected === undefined) return;
-    if (value !== (selected.requestParams ?? "")) updateSelected({ requestParams: value });
-    setRequestEditorOpen(false);
-    notify({ kind: "success", message: "已应用入参修改，点击“保存规则”后持久化" });
+  const applyRequestParams = async (value: string): Promise<boolean> => {
+    if (selected === undefined) return false;
+    const nextRules = rules.map((rule) => rule.id === selected.id
+      ? syncMockRuleReqxmlMatch({ ...rule, requestParams: value })
+      : rule);
+    setRules(nextRules);
+    markDirty();
+    const saved = await persistRules(nextRules, "请求入参已保存并实时生效");
+    if (saved) setRequestEditorOpen(false);
+    return saved;
   };
 
-  const applyResponseBody = (value: string) => {
-    if (selected === undefined) return;
-    if (value !== selected.body) updateSelected({ body: value });
-    setResponseEditorOpen(false);
-    notify({ kind: "success", message: "已应用应答修改，点击“保存规则”后持久化" });
+  const applyResponseAlternatives = async (alternatives: MockResponseAlternative[], activeAlternativeId: string): Promise<boolean> => {
+    if (selected === undefined) return false;
+    const nextRules = rules.map((rule) => rule.id === selected.id
+      ? withMockRuleResponseAlternatives(rule, alternatives, activeAlternativeId)
+      : rule);
+    setRules(nextRules);
+    markDirty();
+    const saved = await persistRules(nextRules, "应答及备选已保存并实时生效");
+    if (saved) setResponseEditorOpen(false);
+    return saved;
   };
 
   return <section className="lf-view-body lf-mock-view">
@@ -437,7 +458,8 @@ export function MockPage({ config, status, instanceId, instanceName, instances, 
         <div className="lf-mock-rule-list" role="listbox" aria-label="Mock 规则">
           {visibleRules.length === 0 ? <div className="lf-mock-rule-empty"><WorkspaceIcon name="mock" /><strong>{rules.length === 0 ? "还没有 Mock 规则" : "没有匹配的规则"}</strong><span>{rules.length === 0 ? "新建一条规则，或从真实请求日志生成。" : "换一个关键词试试。"}</span></div> : visibleRules.map((rule) => {
             const order = rules.findIndex((candidate) => candidate.id === rule.id) + 1;
-            const ruleJsonValid = rule.body === "" || isJsonText(rule.body);
+            const ruleResponseBody = getActiveMockResponseAlternative(rule).body;
+            const ruleJsonValid = ruleResponseBody === "" || isJsonText(ruleResponseBody);
             const label = mockRuleListLabel(rule);
             return <div className={`lf-mock-rule${rule.id === selected?.id ? " selected" : ""}${rule.enabled ? "" : " disabled"}`} key={rule.id}>
               <button className="lf-mock-rule-main" type="button" role="option" aria-selected={rule.id === selected?.id} onClick={() => setSelectedId(rule.id)}>
@@ -491,13 +513,15 @@ export function MockPage({ config, status, instanceId, instanceName, instances, 
 
             <div className={`lf-mock-payload-card${responseSummary.empty ? " empty" : ""}`}>
               <div className="lf-mock-payload-card-head">
-                <div className="lf-mock-payload-card-title"><span className="lf-mock-payload-kind">应答</span><div><strong>应答数据</strong><span>{responseSummary.meta}</span></div></div>
-                <button className="lf-btn small" type="button" onClick={() => setResponseEditorOpen(true)}>编辑应答</button>
+                <div className="lf-mock-payload-card-title"><span className="lf-mock-payload-kind">应答</span><div><strong>应答数据</strong><span>{activeResponseAlternative?.name ?? "当前应答"}</span><span>{responseSummary.meta}</span></div></div>
+                <div className="lf-mock-response-actions">
+                  <button className="lf-btn small" type="button" onClick={() => setResponseEditorOpen(true)}>编辑应答</button>
+                </div>
               </div>
               <pre className={`lf-mock-payload-preview${responseSummary.empty ? " empty" : ""}`}>{responseSummary.preview}</pre>
-              <div className="lf-mock-payload-foot"><span>{responseIsJson ? "JSON 应答将在弹窗中提供树形编辑与源码编辑" : "纯文本应答将在弹窗中按原文编辑"}</span></div>
+              <div className="lf-mock-payload-foot"><span>共 {responseAlternatives.length} 个应答备选 · 当前：{activeResponseAlternative?.name ?? "当前应答"}</span><small>{responseIsJson ? "JSON 应答支持树形与源码编辑" : "纯文本应答按原文编辑"}</small></div>
             </div>
-            {utf8ByteLength(selected.body) > MAX_MOCK_RESPONSE_BODY_BYTES && <p className="lf-mock-inline-warning">应答数据超过 256 KB，保存会被拒绝。</p>}
+            {utf8ByteLength(activeResponseBody) > MAX_MOCK_RESPONSE_BODY_BYTES && <p className="lf-mock-inline-warning">当前应答数据超过 256 KB，保存会被拒绝。</p>}
 
             <details className="lf-mock-headers">
               <summary><span>响应头</span><small>{Object.keys(selected.headers).length} 个自定义头</small></summary>
@@ -522,21 +546,11 @@ export function MockPage({ config, status, instanceId, instanceName, instances, 
       onClose={() => setRequestEditorOpen(false)}
       onApply={applyRequestParams}
     />}
-    {responseEditorOpen && selected !== undefined && (responseIsJson ? <MockJsonTreeEditorDialog
-      title={selected.name}
-      subtitle={`${selected.method} ${selected.match}`}
-      body={selected.body}
+    {responseEditorOpen && selected !== undefined && <MockResponseEditorDialog
+      rule={selected}
       onClose={() => setResponseEditorOpen(false)}
-      onApply={applyResponseBody}
-    /> : <MockPayloadEditorDialog
-      kind="response"
-      title={selected.name}
-      subtitle={`${selected.method} ${selected.match}`}
-      value={selected.body}
-      maxBytes={MAX_MOCK_RESPONSE_BODY_BYTES}
-      onClose={() => setResponseEditorOpen(false)}
-      onApply={applyResponseBody}
-    />)}
+      onApply={applyResponseAlternatives}
+    />}
     {copyDialogOpen && <CopyMockDialog sourceName={instanceName} ruleCount={rules.length} instances={otherInstances} onClose={closeCopyDialog} onCopy={copyRulesToEnvironments} />}
     {newMockRule !== undefined && <QuickMockDialog key={newMockRule.id} initialRule={newMockRule} onClose={() => setNewMockRule(undefined)} onSave={async (rule) => saveNewMockRule(rule)} />}
   </section>;

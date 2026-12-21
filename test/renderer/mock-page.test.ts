@@ -8,6 +8,7 @@ import type { CopyMockRulesResult, LogEntry, MockRule, ProxyInstanceSummary } fr
 import { ActivityDetailDialog } from "../../src/renderer/components/ActivityDetailDialog";
 import { MockJsonTreeEditorDialog } from "../../src/renderer/components/MockJsonTreeEditorDialog";
 import { MockPayloadEditorDialog } from "../../src/renderer/components/MockPayloadEditorDialog";
+import { MockResponseEditorDialog } from "../../src/renderer/components/MockResponseEditorDialog";
 import { MockPage, createBlankMockRule, mockRuleListLabel, mockTestBodyForRule, summarizeMockRequestParams, summarizeMockResponseBody } from "../../src/renderer/components/MockPage";
 import { QuickMockDialog, createEmptyQuickMockDraft, createQuickMockDraft, getQuickMockDraftError } from "../../src/renderer/components/QuickMockDialog";
 import { ActivityPage } from "../../src/renderer/components/WorkspacePages";
@@ -52,6 +53,17 @@ const reqxmlRule: MockRule = {
   headers: { "content-type": "application/json; charset=utf-8" },
   body: "{\"customer\":\"mocked\"}",
 };
+const alternativeRule: MockRule = {
+  ...rule,
+  id: "mock-alternatives",
+  name: "客户状态",
+  body: "{\"items\":[]}",
+  responseAlternatives: [
+    { id: "customer", name: "客户信息", body: "{\"customer\":\"张三\"}" },
+    { id: "empty", name: "空列表", body: "{\"items\":[]}" },
+  ],
+  activeResponseAlternativeId: "empty",
+};
 
 function renderMockPage(mockRules: MockRule[] = [], targets: ProxyInstanceSummary[] = [environment("second", "测试环境", 18081)]): string {
   return renderToStaticMarkup(createElement(ToastProvider, null, createElement(MockPage, {
@@ -87,6 +99,8 @@ test("mock workspace renders an empty state and the complete rule editor", () =>
   assert.match(populated, />编辑入参<\/button>/);
   assert.match(populated, /应答数据/);
   assert.match(populated, />编辑应答<\/button>/);
+  assert.doesNotMatch(populated, />管理备选<\/button>/);
+  assert.doesNotMatch(populated, /当前应答备选/);
   assert.match(populated, /lf-mock-payload-preview/);
   assert.match(populated, /\{\n  &quot;ErrorNo&quot;: &quot;0&quot;\n\}/);
   assert.doesNotMatch(populated, /aria-label="Mock 请求入参"/);
@@ -144,17 +158,95 @@ test("the JSON tree editor renders tree, inspector, source mode and apply contro
   assert.match(markup, /新增数组项/);
   assert.match(markup, />应用修改<\/button>/);
 
-  const [mockSource, dialogSource] = await Promise.all([
+  const [mockSource, dialogSource, responseEditorSource] = await Promise.all([
     readFile("src/renderer/components/MockPage.tsx", "utf8"),
     readFile("src/renderer/components/MockJsonTreeEditorDialog.tsx", "utf8"),
+    readFile("src/renderer/components/MockResponseEditorDialog.tsx", "utf8"),
   ]);
-  assert.match(mockSource, /<MockJsonTreeEditorDialog[\s\S]*?body=\{selected\.body\}[\s\S]*?onApply=\{applyResponseBody\}/);
   assert.match(mockSource, /<MockPayloadEditorDialog[\s\S]*?kind="request"[\s\S]*?onApply=\{applyRequestParams\}/);
-  assert.match(mockSource, /<MockPayloadEditorDialog[\s\S]*?kind="response"/);
-  assert.match(mockSource, /const applyResponseBody = \(value: string\) => \{[\s\S]*?updateSelected\(\{ body: value \}\)/);
+  assert.doesNotMatch(mockSource, /<MockJsonTreeEditorDialog|MockResponseAlternativesDialog/);
+  assert.match(mockSource, /<MockResponseEditorDialog[\s\S]*?onApply=\{applyResponseAlternatives\}/);
+  assert.match(mockSource, /withMockRuleResponseAlternatives\(rule, alternatives, activeAlternativeId\)/);
+  assert.match(responseEditorSource, /<MockJsonTreeEditorDialog[\s\S]*?hideHeader[\s\S]*?onDraftChange=\{updateDraftBody\}/);
+  assert.match(responseEditorSource, /<MockPayloadEditorDialog[\s\S]*?hideHeader[\s\S]*?onDraftChange=\{updateDraftBody\}/);
   assert.match(dialogSource, /parseJsonTreeDocument/);
   assert.match(dialogSource, /setJsonTreeValueAtPath/);
   assert.match(dialogSource, /JSON\.stringify\(committedDraft, null, 2\)/);
+});
+
+test("mock response alternatives are managed inside the response editor", () => {
+  const page = renderMockPage([alternativeRule]);
+  assert.match(page, /客户状态/);
+  assert.doesNotMatch(page, /当前应答备选|管理备选/);
+  assert.match(page, />空列表<\/span>/);
+  assert.match(page, /共 2 个应答备选 · 当前：空列表/);
+  assert.match(page, /&quot;items&quot;: \[\]/);
+  assert.doesNotMatch(page, /&quot;customer&quot;: &quot;张三&quot;/);
+
+  const dialog = renderToStaticMarkup(createElement(MockResponseEditorDialog, {
+    rule: alternativeRule,
+    onClose: () => undefined,
+    onApply: () => undefined,
+  }));
+  assert.match(dialog, /aria-label="编辑 Mock 应答及应答备选"/);
+  assert.match(dialog, /应答备选/);
+  assert.match(dialog, /2 个 · 均在本弹窗完成/);
+  assert.match(dialog, /正在编辑“空列表”/);
+  assert.match(dialog, /当前应答：空列表/);
+  assert.match(dialog, /当前应答<\/button>/);
+  assert.match(dialog, />应用修改<\/button>/);
+  assert.doesNotMatch(dialog, /Mock 响应体 · 树形编辑/);
+  assert.doesNotMatch(dialog, /Mock 应答数据/);
+});
+
+test("applying mock payload edits persists and hot-reloads immediately", async () => {
+  const [mockSource, payloadSource, jsonSource, responseSource] = await Promise.all([
+    readFile("src/renderer/components/MockPage.tsx", "utf8"),
+    readFile("src/renderer/components/MockPayloadEditorDialog.tsx", "utf8"),
+    readFile("src/renderer/components/MockJsonTreeEditorDialog.tsx", "utf8"),
+    readFile("src/renderer/components/MockResponseEditorDialog.tsx", "utf8"),
+  ]);
+
+  assert.match(mockSource, /const persistRules = async \(nextRules: MockRule\[\], successMessage: string\): Promise<boolean>/);
+  assert.match(mockSource, /const applyRequestParams = async[\s\S]*?await persistRules\(nextRules, "请求入参已保存并实时生效"\)[\s\S]*?if \(saved\) setRequestEditorOpen\(false\)/);
+  assert.match(mockSource, /const applyResponseAlternatives = async[\s\S]*?withMockRuleResponseAlternatives\(rule, alternatives, activeAlternativeId\)[\s\S]*?await persistRules\(nextRules, "应答及备选已保存并实时生效"\)[\s\S]*?if \(saved\) setResponseEditorOpen\(false\)/);
+  assert.doesNotMatch(mockSource, /点击“保存规则”后持久化/);
+
+  assert.match(payloadSource, /await onApply\(draft\)/);
+  assert.match(payloadSource, /正在保存并实时生效/);
+  assert.doesNotMatch(payloadSource, /应用后再点击“保存规则”持久化/);
+  assert.match(jsonSource, /await onApply\(formattedBody\)/);
+  assert.match(jsonSource, /正在保存并实时生效/);
+  assert.doesNotMatch(jsonSource, /应用后仍需点击“保存规则”才会持久化/);
+  assert.match(responseSource, /return await onApply\(normalized, active\.id\)/);
+  assert.match(responseSource, /应用后立即保存并生效/);
+});
+
+test("plain text response alternatives use the same embedded editor shell", () => {
+  const textRule: MockRule = {
+    ...alternativeRule,
+    body: "OK",
+    responseAlternatives: [
+      { id: "json", name: "JSON 回执", body: "{\"ok\":true}" },
+      { id: "plain", name: "纯文本回执", body: "OK" },
+    ],
+    activeResponseAlternativeId: "plain",
+  };
+  const dialog = renderToStaticMarkup(createElement(MockResponseEditorDialog, {
+    rule: textRule,
+    onClose: () => undefined,
+    onApply: () => undefined,
+  }));
+
+  assert.match(dialog, /aria-label="编辑 Mock 应答及应答备选"/);
+  assert.match(dialog, /2 个 · 均在本弹窗完成/);
+  assert.match(dialog, /正在编辑“纯文本回执”/);
+  assert.match(dialog, /当前应答：纯文本回执/);
+  assert.match(dialog, /输入内容/);
+  assert.match(dialog, /纯文本应答/);
+  assert.match(dialog, /aria-label="Mock 应答数据"/);
+  assert.match(dialog, />应用修改<\/button>/);
+  assert.doesNotMatch(dialog, /Mock 应答数据 ·|Mock 响应体 · 树形编辑/);
 });
 
 test("the JSON tree editor marks stringified JSON nodes as expandable", async () => {
@@ -296,6 +388,8 @@ test("mock navigation and activity row actions are wired into the workspace", as
   assert.match(appSource, /<ActivityPage[^>]*onFillJson=\{fillJsonPreview\}[^>]*onQuickMock=\{setQuickMockEntry\}/);
   assert.match(appSource, /<ActivityDetailDialog[\s\S]*?onQuickMock=\{\(entry\) => \{ setActivityDetailEntry\(undefined\); setQuickMockEntry\(entry\); \}\}/);
   assert.match(appSource, /const saveQuickMock = async \(rule: MockRule, openWorkspace: boolean\)/);
+  assert.match(appSource, /upsertQuickMockRule\(config\.mockRules \?\? \[\], rule,/);
+  assert.doesNotMatch(appSource, /mockRules: \[rule, \.\.\.\(config\.mockRules \?\? \[\]\)\]/);
 
   const entry: LogEntry = {
     timestamp: new Date().toISOString(),
@@ -390,6 +484,8 @@ test("quick mock dialog backfills request parameters and response for direct edi
   assert.match(markup, /USERCODE=demo/);
   assert.match(markup, /应答数据/);
   assert.match(markup, /ErrorNo/);
+  assert.match(markup, /同一请求已有规则时会新增应答备选并切换/);
+  assert.match(markup, /同一请求已有 Mock 时会自动合并为应答备选/);
   assert.match(markup, /保存 Mock/);
   assert.match(markup, /保存并打开工作台/);
 });
