@@ -37,6 +37,7 @@ test("request page keeps endpoint fields, parameters and responses in the new wo
   assert.match(source, /aria-label="生成测试证件"/);
   assert.match(source, /onPreviewTestIdCard/);
   assert.match(source, /response\?\.testIdCard/);
+  assert.match(source, /response\?\.loginSuccess && response\.testIdCard === undefined/);
   assert.match(source, /if \(!active\) return;/);
   assert.match(styles, /\.lf-endpoint-bar\s*\{[^}]*display:\s*grid;/);
   assert.match(styles, /\.lf-debug-grid\s*\{[^}]*grid-template-columns:/);
@@ -68,13 +69,24 @@ test("app opens the generated test identity preview after a successful customer-
   assert.match(dialogSource, /FONT_FAMILY = "sans-serif"/);
   assert.match(dialogSource, /ctx\.fillText\(birth\.month, Number\(birth\.month\) > 9 \? 305 : 315, 258\)/);
   assert.match(dialogSource, /ctx\.fillText\("-", 534, 504\)/);
+  assert.match(dialogSource, /const digits = value\.replace\(\/\\D\/g, ""\)/);
+  assert.match(dialogSource, /placeholder="YYYYMMDD" inputMode="numeric" maxLength=\{8\}/);
   for (const label of ["姓名", "性别", "民族", "出生日期", "身份证号", "有效期起", "有效期止", "住址", "签发机关"]) {
     assert.match(dialogSource, new RegExp(`<span>${label}</span>`));
   }
   assert.match(dialogSource, /className="lf-id-card-editor"/);
+  assert.match(dialogSource, /const customerLabel = `\$\{renderInfo\.name\}/);
+  assert.doesNotMatch(dialogSource, /const customerLabel = `客户/);
+  assert.match(dialogSource, /id="lf-id-card-editor"/);
   assert.match(dialogSource, /setRenderInfo\(\{ \.\.\.info \}\)/);
   assert.match(dialogSource, /重新生成/);
+  assert.match(dialogSource, /className="lf-id-card-export-actions"/);
+  assert.match(dialogSource, /form="lf-id-card-editor"/);
+  assert.doesNotMatch(dialogSource, /lf-id-card-kicker/);
   assert.match(styles, /\.lf-id-card-editor\s*\{[^}]*display:\s*grid;/);
+  assert.match(styles, /\.lf-id-card-editor\s*\{[^}]*grid-template-columns:\s*repeat\(4, minmax\(0, 1fr\)\);/);
+  assert.match(styles, /\.lf-id-card-customer\s*\{[^}]*max-width:/);
+  assert.match(styles, /\.lf-id-card-foot\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*auto minmax\(0,\s*1fr\) auto;/);
   assert.match(styles, /\.lf-id-card-editor-field input:focus/);
   assert.match(indexSource, /img-src 'self' data: blob:/);
 });

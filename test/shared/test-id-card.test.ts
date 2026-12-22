@@ -146,8 +146,8 @@ test("parses nested RESULT records and maps identity-card fields", () => {
     idNumber: "11010119900101001X",
     address: "测试省测试市测试路 1 号",
     issuingAuthority: "测试市公安局",
-    birthDate: "1990.01.01",
-    validFrom: "2015.01.01",
+    birthDate: "19900101",
+    validFrom: "20150101",
     validTo: "长期",
     sex: "男",
     ethnicity: "汉",
@@ -168,9 +168,9 @@ test("parses the native TZT key-value response and derives missing birth and sex
   const body = `Action = 49055\nErrorNo = 1\nRESULT = ${JSON.stringify({ records: [customer] })}`;
   const info = parseTestIdCardCustomerInfo(body);
   assert.equal(info.name, "测试用户");
-  assert.equal(info.birthDate, "1990.01.01");
+  assert.equal(info.birthDate, "19900101");
   assert.equal(info.sex, "女");
-  assert.equal(info.validTo, "2045.01.01");
+  assert.equal(info.validTo, "20450101");
 });
 
 test("reports a customer-info query failure without exposing unrelated response fields", () => {

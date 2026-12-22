@@ -104,7 +104,7 @@ test("migrates legacy local service INI paths to the encryption directory", () =
   assert.deepEqual(migrated.localService, {
     enabled: true,
     encryptionDirectory: "/tmp/hscomm32",
-    routeAddress: "123.103.83.98:7777",
+    routeAddress: "123.103.83.82:6064",
   });
 });
 

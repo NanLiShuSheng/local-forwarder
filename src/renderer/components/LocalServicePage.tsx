@@ -367,7 +367,7 @@ export function LocalServicePage({ config, active, onSave, onFillJson, onQuickMo
         <label className="local-server-field">
           <span>路由地址</span>
           <div className="local-server-input-row">
-            <input value={routeAddress} onChange={(event) => updateRouteAddress(event.target.value)} placeholder="123.103.83.98:7777" spellCheck={false} />
+            <input value={routeAddress} onChange={(event) => updateRouteAddress(event.target.value)} placeholder="123.103.83.82:6064" spellCheck={false} />
             <span className="local-server-protocol">TCP</span>
           </div>
           <small>登录、校验密码等请求会转发到该地址；未写协议时按 TCP 处理。</small>

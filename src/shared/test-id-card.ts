@@ -266,7 +266,7 @@ function normalizeCompactDate(value: string | undefined, longTerm = false): stri
   const month = digits.slice(4, 6);
   const day = digits.slice(6, 8);
   if (Number(year) < 1900 || Number(month) < 1 || Number(month) > 12 || Number(day) < 1 || Number(day) > 31) return text;
-  return `${year}.${month}.${day}`;
+  return digits;
 }
 
 function birthDateFromId(idNumber: string | undefined): string {

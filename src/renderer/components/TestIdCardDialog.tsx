@@ -109,8 +109,17 @@ function drawWrappedText(ctx: CanvasRenderingContext2D, text: string, x: number,
 }
 
 function splitDate(value: string): { year: string; month: string; day: string } | undefined {
-  const match = /^(\d{4})\.(\d{2})\.(\d{2})$/.exec(value);
-  return match === null ? undefined : { year: match[1]!, month: match[2]!, day: match[3]! };
+  const digits = value.replace(/\D/g, "");
+  return digits.length === 8 ? { year: digits.slice(0, 4), month: digits.slice(4, 6), day: digits.slice(6, 8) } : undefined;
+}
+
+function normalizeDateInput(value: string, allowLongTerm = false): string {
+  const text = value.trim();
+  if (allowLongTerm) {
+    if (text.includes("长期")) return "长期";
+    if ("长期".startsWith(text)) return text;
+  }
+  return text.replace(/\D/g, "").slice(0, 8);
 }
 
 function selectPortraitTemplate(info: TestIdCardInfo): string {
@@ -213,6 +222,7 @@ export function TestIdCardDialog({ result, onClose }: TestIdCardDialogProps) {
   const [rendering, setRendering] = useState(true);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const hasPendingChanges = JSON.stringify(info) !== JSON.stringify(renderInfo);
+  const customerLabel = `${renderInfo.name}${renderInfo.customerNumber === "" ? "" : ` · ${renderInfo.customerNumber}`}`;
 
   function updateInfo<K extends keyof TestIdCardInfo>(key: K, value: TestIdCardInfo[K]): void {
     setInfo((current) => ({ ...current, [key]: value }));
@@ -267,12 +277,10 @@ export function TestIdCardDialog({ result, onClose }: TestIdCardDialogProps) {
     <section className="lf-id-card-dialog" role="dialog" aria-modal="true" aria-labelledby="lf-id-card-title">
       <header className="lf-id-card-head">
         <div className="lf-id-card-heading">
-          <span className="lf-id-card-kicker">Test Identity · OCR Preview</span>
-          <h2 id="lf-id-card-title">测试身份证</h2>
-          <p>客户信息来自登录后的实时客户信息查询应答；可在下方手动修改，重新生成后同步更新预览与导出图。</p>
+          <h2 id="lf-id-card-title">测试证件</h2>
         </div>
         <div className="lf-id-card-head-actions">
-          <span className="lf-id-card-customer">{renderInfo.name}{renderInfo.customerNumber === "" ? "" : ` · ${renderInfo.customerNumber}`}</span>
+          <span className="lf-id-card-customer" title={customerLabel}><span>{customerLabel}</span></span>
           <button ref={closeButtonRef} className="lf-activity-detail-close" type="button" aria-label="关闭测试证件预览" onClick={onClose}>×</button>
         </div>
       </header>
@@ -282,7 +290,7 @@ export function TestIdCardDialog({ result, onClose }: TestIdCardDialogProps) {
           <figure className="lf-id-card-preview"><img src={rendered.front} alt="测试身份证人像面预览" /><figcaption>人像面</figcaption></figure>
           <figure className="lf-id-card-preview"><img src={rendered.back} alt="测试身份证国徽面预览" /><figcaption>国徽面</figcaption></figure>
         </div>}
-        <form className="lf-id-card-editor" onSubmit={(event) => { event.preventDefault(); setRenderInfo({ ...info }); }}>
+        <form id="lf-id-card-editor" className="lf-id-card-editor" onSubmit={(event) => { event.preventDefault(); setRenderInfo({ ...info }); }}>
           <label className="lf-id-card-editor-field">
             <span>姓名</span>
             <input value={info.name} onChange={(event) => updateInfo("name", event.target.value)} />
@@ -297,41 +305,39 @@ export function TestIdCardDialog({ result, onClose }: TestIdCardDialogProps) {
           </label>
           <label className="lf-id-card-editor-field">
             <span>出生日期</span>
-            <input value={info.birthDate} placeholder="YYYY.MM.DD" onChange={(event) => updateInfo("birthDate", event.target.value)} />
+            <input value={info.birthDate} placeholder="YYYYMMDD" inputMode="numeric" maxLength={8} onChange={(event) => updateInfo("birthDate", normalizeDateInput(event.target.value))} />
           </label>
-          <label className="lf-id-card-editor-field span-2">
+          <label className="lf-id-card-editor-field">
             <span>身份证号</span>
             <input value={info.idNumber} spellCheck={false} onChange={(event) => updateInfo("idNumber", event.target.value)} />
           </label>
           <label className="lf-id-card-editor-field">
             <span>有效期起</span>
-            <input value={info.validFrom} placeholder="YYYY.MM.DD" onChange={(event) => updateInfo("validFrom", event.target.value)} />
+            <input value={info.validFrom} placeholder="YYYYMMDD" inputMode="numeric" maxLength={8} onChange={(event) => updateInfo("validFrom", normalizeDateInput(event.target.value))} />
           </label>
           <label className="lf-id-card-editor-field">
             <span>有效期止</span>
-            <input value={info.validTo} placeholder="YYYY.MM.DD 或 长期" onChange={(event) => updateInfo("validTo", event.target.value)} />
+            <input value={info.validTo} placeholder="YYYYMMDD 或 长期" inputMode="numeric" maxLength={8} onChange={(event) => updateInfo("validTo", normalizeDateInput(event.target.value, true))} />
+          </label>
+          <label className="lf-id-card-editor-field">
+            <span>签发机关</span>
+            <input value={info.issuingAuthority} onChange={(event) => updateInfo("issuingAuthority", event.target.value)} />
           </label>
           <label className="lf-id-card-editor-field wide">
             <span>住址</span>
             <textarea value={info.address} rows={2} onChange={(event) => updateInfo("address", event.target.value)} />
           </label>
-          <label className="lf-id-card-editor-field wide">
-            <span>签发机关</span>
-            <input value={info.issuingAuthority} onChange={(event) => updateInfo("issuingAuthority", event.target.value)} />
-          </label>
-          <div className="lf-id-card-editor-actions">
-            <span>{rendering ? "正在重新生成…" : hasPendingChanges ? "信息已修改，尚未更新预览" : "预览已使用当前信息"}</span>
-            <button className="lf-btn primary" type="submit" disabled={rendering}>{rendering ? "正在生成…" : "重新生成"}</button>
-          </div>
         </form>
       </div>
 
       <footer className="lf-id-card-foot">
-        <span>内容仅供本地联调与 OCR 测试，请勿用于真实身份证明。</span>
-        <span className="lf-id-card-foot-spacer" />
-        <button className="lf-btn" type="button" disabled={rendered === undefined} onClick={() => { if (rendered !== undefined) downloadImage(rendered.front, "测试身份证-正面.png"); }}>导出正面</button>
-        <button className="lf-btn" type="button" disabled={rendered === undefined} onClick={() => { if (rendered !== undefined) downloadImage(rendered.back, "测试身份证-背面.png"); }}>导出背面</button>
-        <button className="lf-btn primary" type="button" disabled={rendered === undefined} onClick={() => { if (rendered !== undefined) downloadImage(rendered.combined, "测试身份证-合并.png"); }}>导出合并图</button>
+        <div className="lf-id-card-export-actions">
+          <button className="lf-btn" type="button" disabled={rendered === undefined} onClick={() => { if (rendered !== undefined) downloadImage(rendered.front, "测试身份证-正面.png"); }}>导出正面</button>
+          <button className="lf-btn" type="button" disabled={rendered === undefined} onClick={() => { if (rendered !== undefined) downloadImage(rendered.back, "测试身份证-背面.png"); }}>导出背面</button>
+          <button className="lf-btn" type="button" disabled={rendered === undefined} onClick={() => { if (rendered !== undefined) downloadImage(rendered.combined, "测试身份证-合并.png"); }}>导出合并图</button>
+        </div>
+        <span className="lf-id-card-foot-status" aria-live="polite">{rendering ? "正在更新预览…" : hasPendingChanges ? "信息已修改，点“重新生成”更新预览" : "预览与当前信息一致"}</span>
+        <button className="lf-btn primary" type="submit" form="lf-id-card-editor" disabled={rendering}>{rendering ? "正在生成…" : "重新生成"}</button>
       </footer>
     </section>
   </div>;

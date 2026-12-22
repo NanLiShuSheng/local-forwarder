@@ -81,7 +81,7 @@ test("migrates legacy local service INI paths inside each proxy instance", async
   assert.deepEqual(workspace.instances[0]?.config.localService, {
     enabled: true,
     encryptionDirectory: "/tmp/hscomm32",
-    routeAddress: "123.103.83.98:7777",
+    routeAddress: "123.103.83.82:6064",
   });
 });
 

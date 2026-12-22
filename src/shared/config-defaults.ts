@@ -2,7 +2,7 @@ import type { AppConfig, LocalServiceConfig } from "./contracts";
 
 export const DEFAULT_REQUEST_HOST = "123.103.83.82";
 export const DEFAULT_REQUEST_PORT = 6064;
-export const DEFAULT_LOCAL_SERVICE_ROUTE_ADDRESS = "123.103.83.98:7777";
+export const DEFAULT_LOCAL_SERVICE_ROUTE_ADDRESS = "123.103.83.82:6064";
 
 export const DEFAULT_REQUEST_PARAMS_TEXT = [
   "Action=100",

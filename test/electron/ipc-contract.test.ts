@@ -91,3 +91,14 @@ test("manual request responses mark only successful login cache captures", async
   assert.match(source, /manager\.recordLog\(createManualRequestLogEntry\(payload, result\)\)/);
   assert.match(source, /return \{ ok: true, \.\.\.result, loginSuccess \}/);
 });
+
+test("test identity customer query reuses the request debug endpoint", async () => {
+  const source = await readFile("electron/main.ts", "utf8");
+  const start = source.indexOf("const sendTestIdCardCustomerRequest = async");
+  const end = source.indexOf("registerIpcHandler(policy, IPC_CHANNELS.getConfig", start);
+  assert.notEqual(start, -1);
+  assert.notEqual(end, -1);
+  const handlerSource = source.slice(start, end);
+  assert.doesNotMatch(handlerSource, /routeAddress|parseLocalServiceRouteAddress/);
+  assert.match(handlerSource, /const customerRequest: ManualRequestConfig = \{\s*host: payload\.host,\s*port: payload\.port,\s*paramsText,\s*transport: payload\.transport,/);
+});

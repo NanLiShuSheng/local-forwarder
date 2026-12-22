@@ -15,7 +15,6 @@ import { createRendererSecurityPolicy, type RendererSecurityPolicy } from "./sec
 import { createSaveConfigHandler, createTrustedIpcHandler, type IpcHandler } from "./ipc";
 import { runLocalMockTest } from "./mock-test";
 import { createManualRequestLogEntry, extractManualLoginValues, ManualTcpRequestBridge, sendManualRequest } from "../src/core/request/manual-request";
-import { parseLocalServiceRouteAddress } from "../src/core/local-service/route-address";
 import { buildTestIdCardCustomerParams, isTestIdCardLoginRequest, parseTestIdCardCustomerInfo } from "../src/shared/test-id-card";
 import { formatManualRequestParams } from "../src/shared/manual-request";
 import { runResponseComparison } from "./response-compare";
@@ -128,14 +127,11 @@ function registerIpcHandlers(policy: RendererSecurityPolicy): void {
     try {
       const params = buildTestIdCardCustomerParams(payload.paramsText, loginResponseBody, loginValues);
       const paramsText = formatManualRequestParams(params);
-      const routeAddress = manager.getConfig().localService?.routeAddress.trim() ?? "";
-      const route = routeAddress === "" ? undefined : parseLocalServiceRouteAddress(routeAddress);
-      if (route?.error !== undefined) throw new Error(`本地服务器路由地址无效：${route.error}`);
       const customerRequest: ManualRequestConfig = {
-        host: route?.route?.host ?? payload.host,
-        port: route?.route?.port ?? payload.port,
+        host: payload.host,
+        port: payload.port,
         paramsText,
-        transport: route?.route === undefined ? payload.transport : route.route.transport === "http" ? "http" : "tzt",
+        transport: payload.transport,
       };
 
       const customerResult = await sendManualRequest(
