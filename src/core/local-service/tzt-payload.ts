@@ -208,7 +208,7 @@ function reqNoFromReqTag(value: string | undefined): string | undefined {
 }
 
 /** 部分应答把完整 ReqTag 写进 Reqno；日志和配对统一使用其中的短序号。 */
-function normalizeReqNo(value: string | undefined): string | undefined {
+export function normalizeReqNo(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
   if (/^\d+$/.test(value)) return value;
   return reqNoFromReqTag(value) ?? value;

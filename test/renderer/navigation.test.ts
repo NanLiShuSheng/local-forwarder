@@ -7,7 +7,7 @@ import { workspaceGroups, workspaceIconPaths, workspaceRailGroups } from "../../
 test("navigation exposes the redesign categories and their page order", () => {
   assert.deepEqual(workspaceRailGroups, ["run", "data", "build", "tools"]);
   assert.deepEqual(Object.keys(workspaceGroups), ["run", "data", "build", "tools", "settings"]);
-  assert.deepEqual(workspaceGroups.run.items.map((item) => item.label), ["工作台", "请求调试", "活动", "JSON 可视化", "Mock 数据", "本地服务器"]);
+  assert.deepEqual(workspaceGroups.run.items.map((item) => item.label), ["工作台", "请求调试", "日志", "JSON 可视化", "Mock 数据", "本地服务器"]);
   assert.equal("debug" in workspaceGroups, false);
   assert.equal(workspaceGroups.data.label, "缓存");
   assert.equal(workspaceGroups.data.title, "缓存");
@@ -63,13 +63,24 @@ test("workbench integrates project directory and editable proxy settings", async
 
   assert.doesNotMatch(pageSource, /lf-env-hero/);
   assert.doesNotMatch(pageSource, /export function EnvironmentPage/);
+  assert.match(pageSource, /className="lf-panel lf-workbench-project-panel"/);
   assert.match(pageSource, /className="lf-panel lf-workbench-config"/);
-  assert.match(pageSource, /className="lf-panel lf-forwarding-settings"/);
+  assert.match(pageSource, /className="lf-panel lf-address-panel"/);
   assert.match(pageSource, /onBlur=\{\(\) => void saveAddresses\(addressDrafts\)\}/);
   assert.match(pageSource, /aria-label="项目目录"/);
   assert.match(pageSource, /parseDirectoryInput\(projectPathDraft\)/);
   assert.match(pageSource, />选择项目目录<\/button>/);
-  assert.ok(pageSource.indexOf("lf-project-bar") < pageSource.indexOf("监听主机"));
+  const projectButtonStart = pageSource.indexOf('className="lf-btn primary lf-workbench-project-select"');
+  const projectButtonEnd = pageSource.indexOf("</button>", projectButtonStart);
+  assert.ok(projectButtonStart >= 0);
+  const projectButton = pageSource.slice(projectButtonStart, projectButtonEnd);
+  assert.match(projectButton, />\s*选择项目目录\s*$/);
+  assert.doesNotMatch(projectButton, /<WorkspaceIcon/);
+  assert.ok(pageSource.indexOf("lf-workbench-project-input-shell") < pageSource.indexOf("监听主机"));
+  assert.ok(pageSource.indexOf("lf-workbench-project-panel") < pageSource.indexOf("lf-address-panel"));
+  assert.ok(pageSource.indexOf("lf-address-panel") < pageSource.indexOf("lf-workbench-config"));
+  assert.ok(pageSource.indexOf("lf-workbench-config") < pageSource.indexOf("lf-workbench-stats"));
+  assert.ok(pageSource.indexOf("lf-workbench-stats") < pageSource.indexOf("lf-workbench-activity-panel"));
   assert.match(appSource, /<WorkbenchPage[\s\S]*?onChooseProjectDirectory=\{chooseProjectDirectory\}/);
   assert.match(appSource, /<WorkbenchPage[\s\S]*?onChange=\{save\}/);
   assert.doesNotMatch(appSource, /EnvironmentPage|route === "environment"/);

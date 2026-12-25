@@ -5,12 +5,13 @@ import os from "node:os";
 import path from "node:path";
 import { crc32 } from "node:zlib";
 import type { LocalServerConnection, LocalServerLanAddress, LocalServerLogEntry, LocalServerStatus, LogEntry, MockRule } from "../../shared/contracts";
+import { getMockRuleResponseBody, mockRuleMatches } from "../../shared/mock-rules";
 import { HttpProxy, type TcpBridgeLike } from "../http/http-proxy";
 import { TcpBridgePool } from "../tcp/tcp-bridge";
 import { createTztCodec, type TztCodec } from "../tcp/tzt-codec";
 import type { LocalService } from "./local-service";
 import { parseLocalServiceRouteAddress } from "./route-address";
-import { decodeTztBody, encodeB707ResponseFields, encodeTztBodyWithMetadata, findTztValue, type TztBodyFields } from "./tzt-payload";
+import { decodeTztBody, encodeB707ResponseFields, encodeTztBodyWithMetadata, findTztValue, normalizeReqNo, type TztBodyFields } from "./tzt-payload";
 
 export const DEFAULT_LOCAL_SERVER_PORT = 7778;
 export const DEFAULT_LOCAL_SERVER_TIMEOUT_MS = 1_800_000;
@@ -25,6 +26,7 @@ const TZT_MAX_FRAME_SIZE = 64 * 1024 * 1024;
 const TZT_CONTROL_ACTION = "46";
 const TZT_RESOURCE_DOWNLOAD_ACTION = "255";
 const TZT_FILE_SYNC_ACTION = "3010";
+const TZT_NATIVE_LOG_FILTER_ACTIONS = new Set(["42004", "20250", "20251", "254"]);
 const TZT_RESOURCE_DOWNLOAD_ERROR = "-202007";
 const TZT_MAX_LOCAL_RESOURCE_BYTES = 32 * 1024 * 1024;
 
@@ -66,6 +68,15 @@ interface IncompleteTztFrame {
 interface PendingTztRequest {
   logId: string;
   request: Record<string, string>;
+  action?: string;
+  reqNo?: string;
+  handleSerialNo?: string;
+}
+
+interface TztMatchKeys {
+  action?: string;
+  reqNo?: string;
+  handleSerialNo?: string;
 }
 
 /** 移动端 TZT 帧头中可直接读取的业务字段；Body 不进入日志。 */
@@ -353,6 +364,12 @@ function isNonBusinessTztAction(action: string | undefined): boolean {
   return action === TZT_CONTROL_ACTION || action === TZT_RESOURCE_DOWNLOAD_ACTION;
 }
 
+/** 原生客户端固定链路请求只转发，不写入本地服务器请求日志。 */
+function shouldSkipLocalServerLog(action: string | undefined): boolean {
+  return isNonBusinessTztAction(action)
+    || (action !== undefined && TZT_NATIVE_LOG_FILTER_ACTIONS.has(action));
+}
+
 function tztMagic(bytes: Buffer): TztMagic | undefined {
   if (bytes.length < 2 || bytes[1] !== 0x07) return undefined;
   if (bytes[0] === 0xb7) return "B707";
@@ -395,6 +412,93 @@ function normalizeTztParams(source: Record<string, unknown> | undefined): Record
     else if (typeof value === "number" || typeof value === "boolean") values[key] = String(value);
   }
   return values;
+}
+
+/**
+ * 统一提取请求与应答的配对键。
+ * Reqno 可能是完整 ReqTag，因此先归一化为短序号；HandleSerialNo 保持独立，避免和业务 Reqno 混用。
+ */
+function readTztMatchKeys(
+  parsed: ParsedTztHeader | undefined,
+  bodyFields: TztBodyFields | undefined,
+  decoded: Record<string, unknown> | undefined,
+): TztMatchKeys {
+  const values = bodyFields?.values ?? {};
+  const rawReqNo = findTztValue(values, ["Reqno", "ReqNo"])
+    ?? readNormalizedField(decoded, ["Reqno", "ReqNo"])
+    ?? findTztValue(values, ["ReqTag"])
+    ?? readNormalizedField(decoded, ["ReqTag"]);
+  const reqNo = normalizeReqNo(rawReqNo) ?? bodyFields?.reqNo ?? parsed?.reqNo;
+  const handleSerialNo = findTztValue(values, ["HandleSerialNo"])
+    ?? readNormalizedField(decoded, ["HandleSerialNo"]);
+  const action = parsed?.action ?? bodyFields?.action ?? readNormalizedField(decoded, ["Action"]);
+  return {
+    ...(action === undefined ? {} : { action }),
+    ...(reqNo === undefined ? {} : { reqNo }),
+    ...(handleSerialNo === undefined ? {} : { handleSerialNo }),
+  };
+}
+
+/** 把 Mock JSON 中的标量、对象和数组统一转换成 TZT K/V 可承载的字符串。 */
+function mockFieldText(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (value === null) return "";
+  if (typeof value === "object") return JSON.stringify(value);
+  return undefined;
+}
+
+/**
+ * 将 Mock 应答转换为 TZT Body 字段。
+ * 手机业务帧没有 HTTP 状态码，因此 JSON 对象中的字段就是实际应答；
+ * 同时统一 Action、Reqno、ErrorNo 等协议字段的大小写，避免客户端按固定键名读取失败。
+ */
+function mockRuleResponseValues(rule: MockRule, action: string, reqNo: string | undefined): Record<string, string> | undefined {
+  const responseBody = getMockRuleResponseBody(rule).trim();
+  const parsedValues: Record<string, string> = {};
+  if (responseBody !== "") {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(responseBody);
+    } catch {
+      parsed = undefined;
+    }
+    if (parsed !== undefined) {
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+      for (const [key, value] of Object.entries(parsed)) {
+        const text = mockFieldText(value);
+        if (text !== undefined) parsedValues[key] = text;
+      }
+    } else {
+      if (!responseBody.includes("=")) return undefined;
+      for (const [key, value] of new URLSearchParams(responseBody)) parsedValues[key] = value;
+      if (Object.keys(parsedValues).length === 0) return undefined;
+    }
+  }
+
+  const protocolNames: Record<string, string> = {
+    action: "Action",
+    reqno: "Reqno",
+    errorno: "ErrorNo",
+    errormessage: "ErrorMessage",
+    serviceid: "ServiceId",
+  };
+  const protocolValues: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parsedValues)) {
+    const protocolName = protocolNames[key.toLowerCase()];
+    if (protocolName === undefined) continue;
+    delete parsedValues[key];
+    protocolValues[protocolName] ??= value;
+  }
+
+  return {
+    ...parsedValues,
+    Action: action,
+    ...(reqNo === undefined ? {} : { Reqno: reqNo }),
+    ...(protocolValues.ErrorNo === undefined ? {} : { ErrorNo: protocolValues.ErrorNo }),
+    ...(protocolValues.ErrorMessage === undefined ? {} : { ErrorMessage: protocolValues.ErrorMessage }),
+    ...(protocolValues.ServiceId === undefined ? {} : { ServiceId: protocolValues.ServiceId }),
+  };
 }
 
 function decodeTztText(bytes: Buffer): string | undefined {
@@ -568,8 +672,12 @@ export class LocalServer {
   private readonly sockets = new Set<net.Socket>();
   private readonly connections = new Map<string, MutableLocalServerConnection>();
   private readonly logEntries: LocalServerLogEntry[] = [];
-  /** 请求队列：同一连接内以 Reqno 配对请求与应答，并保留重复序号。 */
-  private readonly pendingTztRequests = new Map<string, PendingTztRequest[]>();
+  /** 请求队列：按实际 TCP socket 隔离，支持 Reqno、B707 序号精确配对和 Action FIFO 兜底。 */
+  private readonly pendingTztRequests = new Map<net.Socket, PendingTztRequest[]>();
+  /** 每个客户端 socket 的转发队列，保证请求日志先入队、同一连接的帧按顺序发给上游。 */
+  private readonly tztRequestQueues = new WeakMap<net.Socket, Promise<void>>();
+  /** 每个客户端 socket 的应答日志队列，保证重复序号或 Action 兜底按应答顺序消费请求。 */
+  private readonly tztResponseQueues = new WeakMap<net.Socket, Promise<void>>();
   private logBytes = 0;
   private ownsBridge = false;
   private ownsCodec = false;
@@ -905,6 +1013,115 @@ export class LocalServer {
     });
   }
 
+  /**
+   * 在 TZT 业务帧上复用 /reqxml 的 Mock 规则。
+   *
+   * 帧头 Action 是业务标识的权威来源，因此先用它匹配只配置 Action 的规则；
+   * 只有规则还要求 ServiceId 时才解密 Body，避免每个普通请求都多解一次密。
+   * 命中后按帧类型生成 DD07/E007 或 B707 应答，并直接写回手机，不再访问远端。
+   */
+  private async tryHandleTztMock(
+    connection: MutableLocalServerConnection,
+    client: net.Socket,
+    frame: TztFrame,
+  ): Promise<boolean> {
+    if (this.mockRules.length === 0) return false;
+    const b707 = frame.magic === "B707" ? parseB707Header(frame.bytes) : undefined;
+    const mobile = frame.magic === "B707" ? undefined : parseMobileTztHeader(frame.bytes, frame.magic);
+    const action = b707?.action ?? mobile?.action;
+    if (action === undefined || action === "" || isNonBusinessTztAction(action)) return false;
+
+    const findRule = (values: Record<string, string>): MockRule | undefined => this.mockRules.find((rule) =>
+      mockRuleMatches(rule, "POST", "/reqxml", { ...values, ACTION: action }));
+    let values: Record<string, string> = {};
+    let rule = findRule(values);
+    if (rule === undefined && this.mockRules.some((candidate) => candidate.reqxmlServiceId !== undefined)) {
+      if (b707 !== undefined) {
+        try {
+          values = normalizeTztParams(this.codec === undefined ? undefined : await this.codec.decode(frame.bytes));
+        } catch {
+          values = {};
+        }
+      } else if (mobile?.bodyOffset !== undefined) {
+        values = decodeTztBody(frame.bytes.subarray(mobile.bodyOffset), "request")?.values ?? {};
+      }
+      rule = findRule(values);
+    }
+    if (rule === undefined) return false;
+
+    const decodedReqNo = normalizeReqNo(findTztValue(values, ["Reqno", "ReqNo"]))
+      ?? findTztValue(values, ["HandleSerialNo"]);
+    const reqNo = decodedReqNo
+      ?? mobile?.reqNo
+      ?? mobile?.data
+      ?? (b707?.data === undefined ? undefined : decodeTztText(b707.data)?.trim());
+    const responseValues = mockRuleResponseValues(rule, action, reqNo);
+    if (responseValues === undefined) return false;
+
+    let response: Buffer | undefined;
+    if (b707 !== undefined) {
+      response = buildB707Response(frame, b707, action, encodeB707ResponseFields(responseValues));
+    } else if (mobile !== undefined) {
+      const encodedBody = encodeTztBodyWithMetadata(responseValues, "response");
+      response = buildMobileTztResponse(frame, mobile, action, encodedBody.body, encodedBody.metadata);
+    }
+    if (response === undefined) return false;
+
+    if (rule.delayMs > 0) await new Promise<void>((resolve) => setTimeout(resolve, rule.delayMs));
+    if (client.destroyed) return true;
+    await this.appendTztRequestLog(connection, client, frame, rule);
+    client.write(response);
+    await this.queueTztResponseLog(connection, client, { bytes: response, magic: frame.magic, payloadBytes: response.readUInt32LE(2) });
+    return true;
+  }
+
+  /**
+   * 按客户端 socket 串行记录请求并转发到上游。
+   * B707 需要异步解密 Body，先完成日志与待匹配队列入队，再发送上游，避免快速应答无法合并。
+   */
+  private queueTztRequestForward(
+    connection: MutableLocalServerConnection,
+    client: net.Socket,
+    upstream: net.Socket,
+    frame: TztFrame,
+  ): Promise<void> {
+    const previous = this.tztRequestQueues.get(client) ?? Promise.resolve();
+    const task = previous
+      .then(async () => {
+        try {
+          await this.appendTztRequestLog(connection, client, frame);
+        } finally {
+          if (!client.destroyed && !upstream.destroyed) upstream.write(frame.bytes);
+        }
+      })
+      .catch(() => undefined);
+    const tracked = task.finally(() => {
+      if (this.tztRequestQueues.get(client) === tracked) this.tztRequestQueues.delete(client);
+    });
+    this.tztRequestQueues.set(client, tracked);
+    return tracked;
+  }
+
+  /**
+   * 按客户端 socket 串行处理上游应答日志。
+   * 应答按到达顺序消费待匹配请求，保证重复 Reqno 或 Action 兜底场景仍是一一配对的。
+   */
+  private queueTztResponseLog(
+    connection: MutableLocalServerConnection,
+    client: net.Socket,
+    frame: TztFrame,
+  ): Promise<void> {
+    const previous = this.tztResponseQueues.get(client) ?? Promise.resolve();
+    const task = previous
+      .then(() => this.appendTztResponse(connection, client, frame))
+      .catch(() => undefined);
+    const tracked = task.finally(() => {
+      if (this.tztResponseQueues.get(client) === tracked) this.tztResponseQueues.delete(client);
+    });
+    this.tztResponseQueues.set(client, tracked);
+    return tracked;
+  }
+
   /** 建立到上游的原始 TCP 连接，并双向透传首包及其后的所有字节。 */
   private relay(client: net.Socket, host: string, port: number, initial: Buffer, protocol: LocalProtocol, connection: MutableLocalServerConnection): void {
     const upstream = net.createConnection({ host, port });
@@ -913,15 +1130,22 @@ export class LocalServer {
     let responseSplitter: TztFrameSplitter | undefined;
     if (protocol === "tcp") {
       const splitter = new TztFrameSplitter(
-        (frame) => this.handleTztClientFrame(connection, client, upstream, frame),
+        (frame) => { void this.handleTztClientFrame(connection, client, upstream, frame); },
         (frame) => this.appendIncompleteTztRequestLog(connection, client, frame),
       );
       splitter.push(initial);
       client.on("data", (chunk: Buffer) => splitter.push(chunk));
-      client.once("close", () => splitter.flush());
+      client.once("close", () => {
+        splitter.flush();
+        const requestTasks = this.tztRequestQueues.get(client) ?? Promise.resolve();
+        const responseTasks = this.tztResponseQueues.get(client) ?? Promise.resolve();
+        void Promise.allSettled([requestTasks, responseTasks]).then(() => {
+          this.pendingTztRequests.delete(client);
+        });
+      });
       client.resume();
       responseSplitter = new TztFrameSplitter(
-        (frame) => { void this.appendTztResponse(connection, frame); },
+        (frame) => { void this.queueTztResponseLog(connection, client, frame); },
         () => undefined,
       );
       upstream.on("data", (chunk: Buffer) => responseSplitter?.push(chunk));
@@ -957,13 +1181,13 @@ export class LocalServer {
     });
   }
 
-  /** Action=255/3010 由本地资源目录应答，其它 TZT 帧继续转发到远端。 */
-  private handleTztClientFrame(
+  /** Action=255/3010 由本地资源目录应答，命中 Mock 的业务帧由本地直接应答，其余继续转发到远端。 */
+  private async handleTztClientFrame(
     connection: MutableLocalServerConnection,
     client: net.Socket,
     upstream: net.Socket,
     frame: TztFrame,
-  ): void {
+  ): Promise<void> {
     if (frame.magic === "B707") {
       const parsed = parseB707Header(frame.bytes);
       if (parsed?.action === TZT_RESOURCE_DOWNLOAD_ACTION) {
@@ -974,8 +1198,8 @@ export class LocalServer {
         void this.handleLocalB707FileSync(connection, client, frame, parsed);
         return;
       }
-      void this.appendTztRequestLog(connection, client, frame);
-      upstream.write(frame.bytes);
+      if (this.mockRules.length > 0 && await this.tryHandleTztMock(connection, client, frame)) return;
+      this.queueTztRequestForward(connection, client, upstream, frame);
       return;
     }
 
@@ -988,8 +1212,8 @@ export class LocalServer {
       void this.handleLocalMobileFileSync(connection, client, frame, parsed);
       return;
     }
-    void this.appendTztRequestLog(connection, client, frame);
-    upstream.write(frame.bytes);
+    if (this.mockRules.length > 0 && await this.tryHandleTztMock(connection, client, frame)) return;
+    this.queueTztRequestForward(connection, client, upstream, frame);
   }
 
   /** 读取本地 .d 文件并按 Win 版 DD07/E007 格式返回 BinData；文件不存在时返回 -202007。 */
@@ -1112,7 +1336,7 @@ export class LocalServer {
     );
     if (response !== undefined && !client.destroyed) {
       client.write(response);
-      void this.appendTztResponse(connection, { bytes: response, magic: frame.magic, payloadBytes: response.readUInt32LE(2) });
+      await this.queueTztResponseLog(connection, client, { bytes: response, magic: frame.magic, payloadBytes: response.readUInt32LE(2) });
     }
   }
 
@@ -1140,7 +1364,7 @@ export class LocalServer {
     const response = buildB707Response(frame, parsed, TZT_FILE_SYNC_ACTION, encodeB707ResponseFields(responseValues));
     if (response !== undefined && !client.destroyed) {
       client.write(response);
-      void this.appendTztResponse(connection, { bytes: response, magic: frame.magic, payloadBytes: response.readUInt32LE(2) });
+      await this.queueTztResponseLog(connection, client, { bytes: response, magic: frame.magic, payloadBytes: response.readUInt32LE(2) });
     }
   }
 
@@ -1235,6 +1459,7 @@ export class LocalServer {
    */
   private handleHttpLog(entry: LogEntry): void {
     const action = actionFromParams(entry.requestParams);
+    if (shouldSkipLocalServerLog(action)) return;
     // 任意一个 Mock 标识存在都代表规则已命中；否则该请求继续进入本地 Action 或上游转发。
     const mock = entry.mockRuleId !== undefined || entry.mockRuleName !== undefined;
     const request = {
@@ -1276,7 +1501,12 @@ export class LocalServer {
   }
 
   /** 解密手机 TZT 请求 Body，完整记录业务入参；控制类 Action=46 不进入日志。 */
-  private async appendTztRequestLog(connection: MutableLocalServerConnection, client: net.Socket, frame: TztFrame): Promise<void> {
+  private async appendTztRequestLog(
+    connection: MutableLocalServerConnection,
+    client: net.Socket,
+    frame: TztFrame,
+    mockRule?: MockRule,
+  ): Promise<LocalServerLogEntry | undefined> {
     const parsed = parseMobileTztHeader(frame.bytes, frame.magic);
     let bodyFields: TztBodyFields | undefined;
     let decoded: Record<string, unknown> | undefined;
@@ -1290,15 +1520,14 @@ export class LocalServer {
       bodyFields = decodeTztBody(frame.bytes.subarray(parsed.bodyOffset), "request");
     }
 
-    const action = parsed?.action ?? bodyFields?.action ?? readNormalizedField(decoded, ["Action"]);
-    const reqNo = bodyFields?.reqNo
-      ?? parsed?.reqNo
-      ?? readNormalizedField(decoded, ["Reqno", "ReqNo"])
-      ?? readNormalizedField(decoded, ["HandleSerialNo"]);
-    if (isNonBusinessTztAction(action)) return;
+    const matchKeys = readTztMatchKeys(parsed, bodyFields, decoded);
+    const action = matchKeys.action;
+    const reqNo = matchKeys.reqNo;
+    if (shouldSkipLocalServerLog(action)) return undefined;
 
     const bodyParams = bodyFields?.values ?? normalizeTztParams(decoded);
-    if (action === undefined && reqNo === undefined && Object.keys(bodyParams).length === 0 && parsed?.data === undefined) return;
+    if (action === undefined && reqNo === undefined && matchKeys.handleSerialNo === undefined
+      && Object.keys(bodyParams).length === 0 && parsed?.data === undefined) return undefined;
     const params: Record<string, string> = { ...bodyParams };
     if (action !== undefined) params.Action = action;
     if (reqNo !== undefined) params.Reqno = reqNo;
@@ -1313,6 +1542,7 @@ export class LocalServer {
       level: "info",
       kind: "request",
       message: `TZT 请求${suffix.length === 0 ? "" : ` · ${suffix}`}`,
+      ...(mockRule === undefined ? {} : { mock: true, mockRuleName: mockRule.name, mockRuleId: mockRule.id }),
       protocol: "tcp",
       connectionId: connection.id,
       remoteAddress,
@@ -1327,18 +1557,27 @@ export class LocalServer {
         ...(action === undefined ? {} : { Action: action }),
         ...(reqNo === undefined ? {} : { Reqno: reqNo }),
         request: params,
+        ...(mockRule === undefined ? {} : { mock: true, mockRuleName: mockRule.name, mockRuleId: mockRule.id }),
         ...(connection.route === undefined ? {} : { route: connection.route }),
         connectionId: connection.id,
       }, null, 2),
     });
-    if (log !== undefined && reqNo !== undefined) this.enqueuePendingTztRequest(connection.id, reqNo, log.id, params);
+    if (log !== undefined && (action !== undefined || reqNo !== undefined || matchKeys.handleSerialNo !== undefined)) {
+      this.enqueuePendingTztRequest(client, log.id, params, matchKeys);
+    }
+    return log;
   }
 
   /**
    * 解密上游应答并优先合并回对应的 TZT 请求日志。
-   * Reqno 能匹配到请求时，请求与应答以一条记录展示；只有无法匹配的应答才单独保留。
+   * Reqno、HandleSerialNo 或同 Action 能唯一匹配到待应答请求时，请求与应答以一条记录展示；
+   * 无法匹配的应答仍独立保留，且不会误消费其它请求。
    */
-  private async appendTztResponse(connection: MutableLocalServerConnection, frame: TztFrame): Promise<void> {
+  private async appendTztResponse(
+    connection: MutableLocalServerConnection,
+    client: net.Socket,
+    frame: TztFrame,
+  ): Promise<void> {
     const parsed = parseMobileTztHeader(frame.bytes, frame.magic);
     let bodyFields: TztBodyFields | undefined;
     let decoded: Record<string, unknown> | undefined;
@@ -1354,12 +1593,10 @@ export class LocalServer {
 
     const hasPayload = bodyFields !== undefined || decoded !== undefined || parsed?.data !== undefined;
     if (!hasPayload) return;
-    const action = bodyFields?.action ?? parsed?.action ?? readNormalizedField(decoded, ["Action"]);
-    if (isNonBusinessTztAction(action)) return;
-    const reqNo = bodyFields?.reqNo
-      ?? parsed?.reqNo
-      ?? readNormalizedField(decoded, ["Reqno", "ReqNo"])
-      ?? readNormalizedField(decoded, ["HandleSerialNo"]);
+    const matchKeys = readTztMatchKeys(parsed, bodyFields, decoded);
+    const action = matchKeys.action;
+    if (shouldSkipLocalServerLog(action)) return;
+    const reqNo = matchKeys.reqNo;
     const bodyParams = bodyFields?.values ?? normalizeTztParams(decoded);
     const errorNo = bodyFields?.errorNo ?? findTztValue(bodyParams, ["ErrorNo", "ERRORNO"]);
     const params: Record<string, string> = { ...bodyParams };
@@ -1368,13 +1605,12 @@ export class LocalServer {
     if (Object.keys(bodyParams).length === 0 && parsed?.data !== undefined) params.ReqTag = parsed.data;
 
     let durationMs: number | undefined;
-    let pendingRequest: PendingTztRequest | undefined;
-    let requestLog: LocalServerLogEntry | undefined;
-    if (reqNo !== undefined) {
-      const matchedRequest = this.takePendingTztRequest(connection.id, reqNo);
-      pendingRequest = matchedRequest;
-      requestLog = matchedRequest === undefined ? undefined : this.logEntries.find((entry) => entry.id === matchedRequest.logId);
-      const startedAt = requestLog === undefined ? Number.NaN : Date.parse(requestLog.timestamp);
+    const pendingRequest = this.takePendingTztRequest(client, matchKeys);
+    const requestLog = pendingRequest === undefined
+      ? undefined
+      : this.logEntries.find((entry) => entry.id === pendingRequest.logId);
+    if (requestLog !== undefined) {
+      const startedAt = Date.parse(requestLog.timestamp);
       if (Number.isFinite(startedAt)) durationMs = Math.max(0, Date.now() - startedAt);
     }
 
@@ -1385,7 +1621,8 @@ export class LocalServer {
       errorNo === undefined ? undefined : `ErrorNo=${errorNo}`,
     ].filter((value): value is string => value !== undefined).join(" · ");
 
-    if (requestLog !== undefined && reqNo !== undefined) {
+    if (requestLog !== undefined && pendingRequest !== undefined) {
+      const responseReqNo = reqNo ?? pendingRequest.reqNo ?? pendingRequest.handleSerialNo;
       const responseData = JSON.stringify(params, null, 2);
       this.updateLogEntry(requestLog, {
         responseData,
@@ -1394,11 +1631,14 @@ export class LocalServer {
         json: JSON.stringify({
           type: "exchange",
           protocol: "tzt",
+          ...(requestLog.mock === true ? { mock: true } : {}),
+          ...(requestLog.mockRuleName === undefined ? {} : { mockRuleName: requestLog.mockRuleName }),
+          ...(requestLog.mockRuleId === undefined ? {} : { mockRuleId: requestLog.mockRuleId }),
           IP: requestLog.remoteAddress ?? `${normalizeRemoteAddress(connection.remoteAddress)}:${connection.remotePort}`,
           ...(action === undefined ? {} : { Action: action }),
-          Reqno: reqNo,
+          ...(responseReqNo === undefined ? {} : { Reqno: responseReqNo }),
           ...(errorNo === undefined ? {} : { ErrorNo: errorNo }),
-          ...(pendingRequest === undefined ? {} : { request: pendingRequest.request }),
+          request: pendingRequest.request,
           response: params,
           ...(durationMs === undefined ? {} : { durationMs }),
           ...(connection.route === undefined ? {} : { route: connection.route }),
@@ -1435,26 +1675,43 @@ export class LocalServer {
     });
   }
 
-  private enqueuePendingTztRequest(connectionId: string, reqNo: string, logId: string, request: Record<string, string>): void {
-    const key = `${connectionId}:${reqNo}`;
-    const queue = this.pendingTztRequests.get(key);
-    const pendingRequest: PendingTztRequest = { logId, request };
-    if (queue === undefined) this.pendingTztRequests.set(key, [pendingRequest]);
+  /** 把已记录的请求挂到实际客户端 socket 的待匹配队列，供后续应答一一消费。 */
+  private enqueuePendingTztRequest(
+    client: net.Socket,
+    logId: string,
+    request: Record<string, string>,
+    keys: TztMatchKeys,
+  ): void {
+    const pendingRequest: PendingTztRequest = { logId, request, ...keys };
+    const queue = this.pendingTztRequests.get(client);
+    if (queue === undefined) this.pendingTztRequests.set(client, [pendingRequest]);
     else queue.push(pendingRequest);
   }
 
-  private takePendingTztRequest(connectionId: string, reqNo: string): PendingTztRequest | undefined {
-    const key = `${connectionId}:${reqNo}`;
-    const queue = this.pendingTztRequests.get(key);
-    if (queue === undefined) return undefined;
-    const pendingRequest = queue.shift();
-    if (queue.length === 0) this.pendingTztRequests.delete(key);
+  /**
+   * 按配对键从同一 socket 消费最早的一条待匹配请求。
+   * 明确携带 Reqno 或 HandleSerialNo 时只做精确匹配，未命中不降级按 Action 误配。
+   */
+  private takePendingTztRequest(client: net.Socket, keys: TztMatchKeys): PendingTztRequest | undefined {
+    const queue = this.pendingTztRequests.get(client);
+    if (queue === undefined || queue.length === 0) return undefined;
+    let index = -1;
+    if (keys.reqNo !== undefined) {
+      index = queue.findIndex((pending) => pending.reqNo === keys.reqNo);
+    } else if (keys.handleSerialNo !== undefined) {
+      index = queue.findIndex((pending) => pending.handleSerialNo === keys.handleSerialNo);
+    } else if (keys.action !== undefined) {
+      index = queue.findIndex((pending) => pending.action === keys.action);
+    }
+    if (index < 0) return undefined;
+    const [pendingRequest] = queue.splice(index, 1);
+    if (queue.length === 0) this.pendingTztRequests.delete(client);
     return pendingRequest;
   }
 
   private appendIncompleteTztRequestLog(connection: MutableLocalServerConnection, client: net.Socket, frame: IncompleteTztFrame): void {
     const parsed = parseMobileTztHeader(frame.bytes, frame.magic);
-    if (isNonBusinessTztAction(parsed?.action)) return;
+    if (shouldSkipLocalServerLog(parsed?.action)) return;
     const remoteAddress = `${normalizeRemoteAddress(client.remoteAddress)}:${client.remotePort ?? 0}`;
     const suffix = [
       parsed?.action === undefined ? undefined : `Action=${parsed.action}`,

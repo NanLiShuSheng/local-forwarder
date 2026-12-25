@@ -32,6 +32,16 @@ Umami 中展示的路径、标题和自定义事件名均为中文；`payload.da
 
 页面访问在渲染器内按路由去重，React StrictMode 的重复 effect 不会重复计数；同一页面多次进入会分别计数。功能事件按操作结果上报 `success`、`failure` 或 `canceled`，其中 `canceled` 只用于用户明确取消的操作（如取消确认框、取消构建）。
 
+### 按唯一 ID 查看全量活动历史
+
+Umami 原生“活动”日志按单个 `session_id` 加载；同一安装 UUID 在不同日期或网络环境访问时会生成多个会话，因此单看活动日志只能看到当前会话。自建后台额外提供按 `session.distinct_id` 跨会话聚合的只读页面：
+
+- 入口：`https://analytics.finbr.asia/activity-history/`，复用 Umami 后台的 Basic Auth。
+- 列表页展示每个唯一 ID 的代理版本、会话数、事件数、首次和最近访问时间。
+- 点击唯一 ID 可查看该安装的全部会话和全部事件明细，时间统一转换为 `Asia/Shanghai`，不截断历史记录。
+- JSON 接口：`https://analytics.finbr.asia/activity-history/api/ids` 和 `https://analytics.finbr.asia/activity-history/api/history/<UUID>`。
+- 页面和接口只读，服务只监听 `127.0.0.1:3001`，由 Caddy 做 HTTPS 与 Basic Auth；不会改变客户端埋点或安装包版本。
+
 ## 上报字段
 
 | 字段 | 示例 | 用途 |
@@ -164,6 +174,56 @@ Basic Auth 只保护后台页面和静态资源；`/api/*` 直接交给 Umami �
 把 Website ID 填入 `electron/usage-analytics.ts` 的 `USAGE_ANALYTICS_WEBSITE_ID`，然后重新构建安装包。该值留空时生产环境不会发起上报。
 
 临时验证已打包应用时，可以在启动进程的环境中设置 `LOCAL_FORWARDER_UMAMI_WEBSITE_ID` 和 `LOCAL_FORWARDER_UMAMI_ENDPOINT` 覆盖配置。这两个变量在运行时读取，不会在 `npm run build` 时写入安装包；正式发布仍应填写 `USAGE_ANALYTICS_WEBSITE_ID` 常量并重新打包。
+
+## 部署全量活动历史服务
+
+历史页面是独立的本机只读服务，源码和 systemd 单元位于：
+
+- `deploy/umami/history/server.py`
+- `deploy/umami/history/local-forwarder-umami-history.service`
+
+服务以 `deploy` 用户运行，通过 `sudo -n docker compose exec` 查询现有 `database` 容器，只绑定 `127.0.0.1:3001`。它不复制数据库密码，不提供写入接口，并在查询前严格校验 `distinct_id` 为 UUID。
+
+```bash
+# 在本地上传文件和安装 systemd 单元
+scp deploy/umami/history/server.py \
+  deploy@43.142.243.244:/srv/local-forwarder-umami/history/server.py
+scp deploy/umami/history/local-forwarder-umami-history.service \
+  deploy@43.142.243.244:/tmp/local-forwarder-umami-history.service
+ssh deploy@43.142.243.244 \
+  'sudo -n install -m 0644 /tmp/local-forwarder-umami-history.service /etc/systemd/system/ && sudo -n systemctl daemon-reload && sudo -n systemctl enable --now local-forwarder-umami-history'
+```
+
+在 `analytics.finbr.asia` 站点块中增加历史路由；`deploy/umami/Caddyfile.example` 中有两处 `REPLACE_WITH_CADDY_PASSWORD_HASH`，都要替换成与 Umami 后台相同的密码哈希：
+
+```caddyfile
+@history path /activity-history /activity-history/*
+handle @history {
+	basic_auth {
+		admin <与 Umami 后台相同的密码哈希>
+	}
+	reverse_proxy 127.0.0.1:3001
+}
+```
+
+校验并重载：
+
+```bash
+sudo -n caddy validate --config /etc/caddy/Caddyfile
+sudo -n systemctl reload caddy
+```
+
+上线验证：
+
+```bash
+# 应返回 401
+curl -I https://analytics.finbr.asia/activity-history/
+
+# 带上现有后台 Basic Auth 后应返回 200
+curl -fsS -u 'admin:<后台密码>' https://analytics.finbr.asia/activity-history/api/ids
+curl -fsS -u 'admin:<后台密码>' \
+  https://analytics.finbr.asia/activity-history/api/history/ecf29cce-23c1-4318-8a94-741854f0bff0
+```
 
 ## 上线验证
 

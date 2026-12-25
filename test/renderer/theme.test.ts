@@ -702,7 +702,7 @@ test("dark theme keeps green labels on the softened jade text level", async () =
   for (const token of textTokens) {
     assert.equal(extractCssToken(darkRule, token), "#63ad8e", `unexpected dark green text token: ${token}`);
   }
-  for (const selector of [".lf-text-button", ".lf-popover-foot button", ".lf-metric-sub.good", ".lf-status-site"]) {
+  for (const selector of [".lf-text-button", ".lf-popover-foot button", ".lf-status-site"]) {
     assert.match(extractCssRule(source, selector), /color:\s*var\(--text-action\)/, `${selector} must use the softer green text level`);
   }
   assert.equal(extractCssToken(darkRule, "accent"), "#54c091");

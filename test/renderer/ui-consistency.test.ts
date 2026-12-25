@@ -67,7 +67,8 @@ test("workspace typography keeps a restrained heading hierarchy", async () => {
   assert.match(styles, /\.lf-page-head h1\s*\{[^}]*font-size:\s*21px[^}]*font-weight:\s*660/);
   assert.match(styles, /\.lf-context-head h1\s*\{[^}]*font-size:\s*17px[^}]*font-weight:\s*650/);
   assert.match(styles, /\.lf-build-progress-head b\s*\{[^}]*font:\s*22px\/1/);
-  assert.match(styles, /\.lf-metric-value\s*\{[^}]*font-size:\s*18px/);
+  assert.match(styles, /\.lf-workbench-stat strong\s*\{[^}]*font:\s*500\s*12\.5px/);
+  assert.match(styles, /\.lf-workbench-stats\s*\{[^}]*min-height:\s*35px/);
 });
 
 test("workspace search fields leave room between the icon and placeholder", async () => {
@@ -90,7 +91,11 @@ test("workspace search fields opt out of the shared input padding override", asy
   const sharedInputRule = styles.match(/\.app-shell input:not\(\[type="checkbox"\]\)[\s\S]*?\{\s*height:[\s\S]*?padding:\s*0 10px;\s*\}/)?.[0] ?? "";
 
   assert.match(sharedInputRule, /:not\(\.lf-search-input\)/);
-  assert.equal((workspacePages.match(/className="lf-search-input"/g) ?? []).length, 2);
+  assert.match(sharedInputRule, /:not\(\.lf-address-input\)/);
+  assert.match(sharedInputRule, /:not\(\.lf-workbench-project-input\)/);
+  assert.match(sharedInputRule, /:not\(\.lf-workbench-listener-input\)/);
+  assert.equal((workspacePages.match(/className="lf-search-input"/g) ?? []).length, 1);
+  assert.doesNotMatch(workspacePages, /lf-workbench-table-toolbar|aria-label="搜索环境"/);
   assert.equal((dataBrowser.match(/className="lf-search-input"/g) ?? []).length, 1);
 });
 

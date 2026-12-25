@@ -44,6 +44,8 @@ function renderActivityDetail(entry: LogEntry, onQuickMock?: (entry: LogEntry) =
 
 test("activity details and rows keep response actions without the old view action", () => {
   const activity = renderActivity(responseLog);
+  assert.match(activity, /<h1>日志<\/h1>/);
+  assert.doesNotMatch(activity, /<h1>活动<\/h1>/);
   assert.match(activity, /JSON 可视化/);
   assert.match(activity, /快速 Mock/);
   assert.doesNotMatch(activity, />查看<\/button>/);

@@ -1,20 +1,14 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { AppConfig, ForwardingAddressHistory, LogEntry, ProxyInstanceSummary, RuntimeState, RuntimeStatus, UpdateState } from "../../shared/contracts";
 import { parseDirectoryInput } from "../../shared/directory-path";
 import { canCreateMockRuleFromLogEntry } from "../../shared/mock-rules";
 import { formatShortcut } from "../shortcut-labels";
 import { trackUsage } from "../usage-tracking";
-import {
-  getWorkbenchFilterStorage,
-  readWorkbenchInstanceFilter,
-  writeWorkbenchInstanceFilter,
-  type WorkbenchInstanceFilter,
-} from "../workbench-filter-preference";
 import type { WorkspaceRoute } from "../workspace-navigation";
 import { addressForTarget, appendForwardingAddressHistory, draftsForTargets, forwardingAddressHistoryForTarget, targetFromDraft, type AddressDraft } from "./ConfigPages";
-import { orderProxyInstancesForDisplay } from "./ProxyInstanceSidebar";
+import { ForwardingAddressSelect, type ForwardingAddressSelectHandle } from "./ForwardingAddressSelect";
 import { useToast } from "./ToastProvider";
-import { InstanceToggleButton, WorkspaceIcon, instanceStatusLabel } from "./WorkspaceChrome";
+import { WorkspaceIcon, instanceStatusLabel } from "./WorkspaceChrome";
 import { LogRowLabel } from "./LogPanel";
 
 export interface BuildTask {
@@ -32,11 +26,11 @@ export interface BuildTask {
   error?: string;
 }
 
-export function WorkspacePageHeader({ eyebrow, title, description, badge, actions }: { eyebrow: string; title: ReactNode; description: string; badge?: ReactNode; actions?: ReactNode }) {
+export function WorkspacePageHeader({ eyebrow, title, description, leading, badge, actions }: { eyebrow: string; title: ReactNode; description: string; leading?: ReactNode; badge?: ReactNode; actions?: ReactNode }) {
   return <header className="lf-page-head">
     <div>
       <p className="lf-page-eyebrow">{eyebrow}</p>
-      <div className="lf-page-title-line"><h1>{title}</h1>{badge}</div>
+      <div className="lf-page-title-line">{leading}<h1>{title}</h1>{badge}</div>
       <p className="lf-page-sub">{description}</p>
     </div>
     {actions !== undefined && <div className="lf-page-actions">{actions}</div>}
@@ -61,7 +55,15 @@ export function proxyToggleActionForState(state: RuntimeState): WorkbenchProxyAc
   if (state === "starting") return { label: "启动中…", icon: "refresh", busy: true, active: false };
   if (state === "stopping") return { label: "停止中…", icon: "refresh", busy: true, active: true };
   if (state === "running") return { label: "停止代理", icon: "stop", busy: false, active: true };
-  return { label: "打开代理", icon: "play", busy: false, active: false };
+  return { label: "启动代理", icon: "play", busy: false, active: false };
+}
+
+/** 按日志级别、失败状态码和成功文案归类最近活动的图标语义。 */
+export function activityTone(entry: LogEntry): "success" | "error" | "warn" | "info" {
+  if (entry.level === "error" || (entry.statusCode !== undefined && entry.statusCode >= 400)) return "error";
+  if (entry.level === "warn") return "warn";
+  if (/登录成功|保存成功|连接成功|已完成/.test(entry.message)) return "success";
+  return "info";
 }
 
 function shortPath(value: string | undefined): string {
@@ -103,13 +105,6 @@ function isMockLog(entry: LogEntry): boolean {
   return entry.mockRuleId !== undefined || entry.mockRuleName !== undefined;
 }
 
-function Sparkline({ tone = "accent" }: { tone?: "accent" | "info" | "warning" }) {
-  return <svg className={`lf-sparkline ${tone}`} viewBox="0 0 70 24" fill="none" aria-hidden="true">
-    <path d="M1 20c7-1 8-7 15-7s8 4 14 2 7-8 13-7 8 8 13 4 7-9 13-10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-    <path d="M1 20c7-1 8-7 15-7s8 4 14 2 7-8 13-7 8 8 13 4 7-9 13-10v22H1Z" fill="currentColor" opacity=".08" />
-  </svg>;
-}
-
 /** 工作台页面属性；`active` 决定是否执行日志汇总等仅首屏可见时才需要的工作。 */
 export interface WorkbenchPageProps {
   instances: ProxyInstanceSummary[];
@@ -120,42 +115,29 @@ export interface WorkbenchPageProps {
   logs: LogEntry[];
   /** 页面当前是否可见；隐藏时跳过日志扫描，默认 true 方便独立渲染测试。 */
   active?: boolean;
-  bulkBusy: boolean;
   onNavigate: (route: WorkspaceRoute) => void;
-  onSelectInstance: (id: string) => void;
   onToggleInstance: (instance: ProxyInstanceSummary) => void;
   onCreate: () => void;
-  onDuplicate: () => void;
   onDelete: (id: string) => void;
-  onStartAll: () => void;
-  onStopAll: () => void;
-  onOpenDock: () => void;
   onChange: (config: AppConfig) => Promise<boolean>;
   onChooseProjectDirectory: () => Promise<boolean>;
   onRename: (id: string, name: string) => Promise<boolean>;
 }
 
-/** 展示运行概览、代理实例和工作台快捷操作。 */
-export function WorkbenchPage({ instances, selectedInstance, status, config, loginCache, logs, active = true, bulkBusy, onNavigate, onSelectInstance, onToggleInstance, onCreate, onDuplicate, onDelete, onStartAll, onStopAll, onOpenDock, onChange, onChooseProjectDirectory, onRename }: WorkbenchPageProps) {
+/** 展示当前代理的配置入口和运行概览。 */
+export function WorkbenchPage({ instances, selectedInstance, status, config, loginCache, logs, active = true, onNavigate, onToggleInstance, onCreate, onDelete, onChange, onChooseProjectDirectory, onRename }: WorkbenchPageProps) {
   const { notifyError } = useToast();
   const [nameDraft, setNameDraft] = useState(selectedInstance?.name ?? "");
   const [projectPathDraft, setProjectPathDraft] = useState(config.projectPath ?? "");
   const [bindHostDraft, setBindHostDraft] = useState(config.server.bindHost);
   const [portDraft, setPortDraft] = useState(String(config.server.port));
   const [timeoutDraft, setTimeoutDraft] = useState(String(config.server.timeoutMs));
-  const [instanceQuery, setInstanceQuery] = useState("");
-  const [instanceFilter, setInstanceFilter] = useState<WorkbenchInstanceFilter>(() => readWorkbenchInstanceFilter(getWorkbenchFilterStorage()));
   const [addressDrafts, setAddressDrafts] = useState<AddressDraft[]>(() => draftsForTargets(config.tcpTargets));
+  const [statsCollapsed, setStatsCollapsed] = useState(false);
+  const [openAddressIndex, setOpenAddressIndex] = useState<number>();
+  const firstAddressSelectRef = useRef<ForwardingAddressSelectHandle>(null);
   const selectedStatus = selectedInstance?.status ?? status;
   const proxyAction = selectedInstance === undefined ? undefined : proxyToggleActionForState(selectedInstance.status.state);
-  const orderedInstances = useMemo(() => orderProxyInstancesForDisplay(instances, instances.map((instance) => instance.id)), [instances]);
-  const filteredInstances = useMemo(() => orderedInstances.filter((instance) => {
-    const normalized = instanceQuery.trim().toLocaleLowerCase();
-    const matchesQuery = normalized === "" || `${instance.name} ${instance.bindHost}:${instance.port} ${instance.target}`.toLocaleLowerCase().includes(normalized);
-    const matchesFilter = instanceFilter === "all" || (instanceFilter === "running" ? instance.status.state === "running" : instanceFilter === "error" ? instance.status.state === "error" : instance.status.state === "stopped");
-    return matchesQuery && matchesFilter;
-  }), [instanceFilter, instanceQuery, orderedInstances]);
-  const running = instances.filter((instance) => instance.status.state === "running").length;
   const errors = instances.filter((instance) => instance.status.state === "error").length;
   const logSummary = useMemo(() => {
     // 页面隐藏在 KeepAlive 容器中时无需继续扫描日志，直接返回空汇总。
@@ -181,7 +163,11 @@ export function WorkbenchPage({ instances, selectedInstance, status, config, log
     };
   }, [active, logs]);
 
-  useEffect(() => { setAddressDrafts(draftsForTargets(config.tcpTargets)); }, [config.tcpTargets]);
+  useEffect(() => {
+    setAddressDrafts(draftsForTargets(config.tcpTargets));
+    // 配置源更新后关闭旧的历史地址浮层，避免展示与最新转发目标不一致的选项。
+    setOpenAddressIndex(undefined);
+  }, [config.tcpTargets]);
 
   useEffect(() => {
     setNameDraft(selectedInstance?.name ?? "");
@@ -190,11 +176,6 @@ export function WorkbenchPage({ instances, selectedInstance, status, config, log
     setPortDraft(String(config.server.port));
     setTimeoutDraft(String(config.server.timeoutMs));
   }, [selectedInstance?.id, selectedInstance?.name, config.projectPath, config.server.bindHost, config.server.port, config.server.timeoutMs]);
-
-  const selectInstanceFilter = (filter: WorkbenchInstanceFilter) => {
-    setInstanceFilter(filter);
-    writeWorkbenchInstanceFilter(getWorkbenchFilterStorage(), filter);
-  };
 
   const commitName = async () => {
     if (!selectedInstance) return;
@@ -265,118 +246,202 @@ export function WorkbenchPage({ instances, selectedInstance, status, config, log
     setAddressDrafts((current) => current.map((draft, draftIndex) => draftIndex === index ? { ...draft, address } : draft));
   };
 
+  /** 选择一条历史地址后生成完整的新草稿数组，立即保存并关闭对应下拉层。 */
+  const selectAddress = (index: number, address: string) => {
+    const nextDrafts = addressDrafts.map((draft, draftIndex) => draftIndex === index ? { ...draft, address } : draft);
+    setAddressDrafts(nextDrafts);
+    setOpenAddressIndex(undefined);
+    // 使用 nextDrafts 而非旧闭包中的 addressDrafts，确保点击选项后保存的正是本次选中值。
+    void saveAddresses(nextDrafts);
+  };
+
+  // 顶部“历史地址”按钮聚焦首个项目自带选择器并直接展开历史浮层，不调用浏览器原生 picker。
+  const openAddressHistory = () => {
+    firstAddressSelectRef.current?.focusAndOpen();
+  };
+
   return <section className="lf-view-body">
-    <WorkspacePageHeader
-      eyebrow="Runtime · Workspace"
-      title={selectedInstance ? <>
-        <span className="lf-page-title-context">当前代理</span>
-        <input
-          className="lf-page-title-input"
-          aria-label="编辑代理名称"
-          value={nameDraft}
-          spellCheck={false}
-          style={{ width: `${Math.max(116, Math.min(420, Array.from(nameDraft).reduce((width, character) => width + (character.charCodeAt(0) > 255 ? 22 : 13), 18)))}px` }}
-          onChange={(event) => setNameDraft(event.target.value)}
-          onBlur={() => { void commitName(); }}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              event.currentTarget.blur();
-            } else if (event.key === "Escape") {
-              setNameDraft(selectedInstance.name);
-              event.currentTarget.blur();
-            }
-          }}
-        />
-      </> : "工作台"}
-      badge={selectedInstance ? <><span className={`lf-status-badge ${toneForState(selectedStatus.state)}`}>{instanceStatusLabel(selectedStatus.state)}</span><span className="lf-page-title-hint">点击名称直接编辑</span></> : <span className="lf-live-pill"><i />{running} 个环境运行中</span>}
-      description="工作台 · 项目、监听与转发配置集中在上方；失焦自动保存，运行中修改会自动重启当前代理。"
-      actions={<><button className="lf-btn" type="button" onClick={onOpenDock}><WorkspaceIcon name="activity" className="lf-icon" />打开日志</button><button className="lf-btn" type="button" onClick={onCreate}><WorkspaceIcon name="environment" className="lf-icon" />新增环境</button><button className={`lf-btn ${proxyAction?.active ? "danger" : "primary"}`} type="button" disabled={selectedInstance === undefined || proxyAction?.busy} title={selectedInstance === undefined ? "请先选择代理" : `${proxyAction?.label ?? "打开代理"}：${selectedInstance.name}`} onClick={() => { if (selectedInstance !== undefined) onToggleInstance(selectedInstance); }}><WorkspaceIcon name={proxyAction?.icon ?? "play"} className={`lf-icon lf-icon-sm lf-env-toggle-icon${proxyAction?.busy ? " spin" : ""}`} />{selectedInstance === undefined ? "未选择代理" : proxyAction?.label}</button></>}
-    />
-
-    <section className="lf-panel lf-workbench-config" aria-label="项目目录与监听配置">
-      <div className="lf-project-bar lf-workbench-project-bar">
-        <span className="lf-project-bar-icon"><WorkspaceIcon name="files" className="lf-icon" /></span>
-        <div className="lf-project-bar-copy">
-          <label htmlFor="lf-workbench-project-path">项目目录</label>
-          <input id="lf-workbench-project-path" aria-label="项目目录" value={projectPathDraft} placeholder="粘贴项目目录路径，或点击右侧选择" title={config.projectPath} onChange={(event) => setProjectPathDraft(event.target.value)} onBlur={() => { void saveProjectDirectory(); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void saveProjectDirectory(); } else if (event.key === "Escape") { setProjectPathDraft(config.projectPath ?? ""); event.currentTarget.blur(); } }} />
-        </div>
-        <button className="lf-btn small" type="button" title="选择项目目录；运行中修改会自动重启当前代理" onClick={() => { void onChooseProjectDirectory(); }}><WorkspaceIcon name="files" className="lf-icon lf-icon-sm" />选择项目目录</button>
-      </div>
-      <div className="lf-workbench-listener-row">
-        <div className="proxy-instance-overview-fields lf-workbench-listener-fields">
-          <label className="proxy-instance-overview-field"><span>监听主机 <small>HOST</small></span><input className="overview-config-input" aria-label="监听主机" value={bindHostDraft} onChange={(event) => setBindHostDraft(event.target.value)} onBlur={() => { void saveServerPatch({ bindHost: bindHostDraft }); }} /><small className="overview-config-hint good">本机访问地址</small></label>
-          <label className="proxy-instance-overview-field"><span>监听端口 <small>PORT</small></span><input className="overview-config-input" aria-label="监听端口" type="number" value={portDraft} onChange={(event) => setPortDraft(event.target.value)} onBlur={() => { void saveServerPatch({ port: Number(portDraft) }); }} /><small className="overview-config-hint">范围 1 - 65535</small></label>
-          <label className="proxy-instance-overview-field"><span>超时时间（毫秒） <small>MS</small></span><input className="overview-config-input" aria-label="超时时间" type="number" value={timeoutDraft} onChange={(event) => setTimeoutDraft(event.target.value)} onBlur={() => { void saveServerPatch({ timeoutMs: Number(timeoutDraft) }); }} /><small className="overview-config-hint">请求等待上限；失焦保存后自动重启</small></label>
-        </div>
-      </div>
-    </section>
-
-    <section className="lf-panel lf-forwarding-settings" aria-label="转发地址配置">
-      <div className="lf-panel-head"><div><h3>转发地址</h3><span>/reqxml · {selectedInstance?.name ?? "当前环境"}</span></div><span className="lf-faint lf-small">失焦自动保存</span></div>
-      <div className="lf-address-grid">
-        {addressDrafts.slice(0, 3).map((draft, index) => <label className="lf-address-field" key={draft.id}>
-          <span><strong>{(["hq", "jy", "zx"] as const)[index]}</strong></span>
+      <WorkspacePageHeader
+        eyebrow="Runtime · Workspace"
+        title={selectedInstance ? <>
           <input
-            className="lf-control mono"
-            aria-label={`${(["hq", "jy", "zx"] as const)[index]} 转发地址`}
-            list={`lf-address-history-${index}`}
-            value={draft.address}
-            placeholder={index === 0 ? "tcp://10.20.18.91:9101" : index === 1 ? "tcp://10.20.18.91:9102" : "tcp://10.20.18.91:9103"}
-            onChange={(event) => updateAddress(index, event.target.value)}
-            onBlur={() => void saveAddresses(addressDrafts)}
+            className="lf-page-title-input"
+            aria-label="编辑代理名称"
+            value={nameDraft}
+            spellCheck={false}
+            style={{ width: `${Math.max(116, Math.min(420, Array.from(nameDraft).reduce((width, character) => width + (character.charCodeAt(0) > 255 ? 22 : 13), 20)))}px` }}
+            onChange={(event) => setNameDraft(event.target.value)}
+            onBlur={() => { void commitName(); }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                event.currentTarget.blur();
+              } else if (event.key === "Escape") {
+                setNameDraft(selectedInstance.name);
+                event.currentTarget.blur();
+              }
+            }}
           />
-          <datalist id={`lf-address-history-${index}`}>{forwardingAddressHistoryForTarget(config.forwardingAddressHistory, (["hq", "jy", "zx"] as const)[index]).map((address) => <option key={address} value={address} />)}</datalist>
-        </label>)}
-      </div>
-    </section>
+        </> : "工作台"}
+        leading={selectedInstance ? <span className={`lf-status-dot ${toneForState(selectedStatus.state)}`} role="status" title={`当前状态：${instanceStatusLabel(selectedStatus.state)}`} aria-label={`当前状态：${instanceStatusLabel(selectedStatus.state)}`} /> : undefined}
+        description="失焦自动保存，运行中修改会自动重启当前代理。"
+        actions={<>
+          <button className="lf-btn" type="button" disabled={selectedInstance === undefined || selectedInstance.name.trim() === ""} onClick={() => {
+            if (selectedInstance === undefined) return;
+            if (window.confirm(`确定删除代理“${selectedInstance.name}”吗？`)) onDelete(selectedInstance.id);
+          }}><WorkspaceIcon name="trash" className="lf-icon lf-icon-sm" />删除代理</button>
+          <button className="lf-btn" type="button" onClick={onCreate}><WorkspaceIcon name="database" className="lf-icon lf-icon-sm" />新增代理</button>
+          <button
+            className={`lf-btn ${proxyAction?.active ? "danger" : "primary"}`}
+            type="button"
+            disabled={selectedInstance === undefined || selectedInstance.name.trim() === "" || proxyAction?.busy}
+            title={selectedInstance === undefined ? "请先选择代理" : `${proxyAction?.label ?? "启动代理"}：${selectedInstance.name}`}
+            onClick={() => { if (selectedInstance !== undefined) onToggleInstance(selectedInstance); }}
+          ><WorkspaceIcon name={proxyAction?.icon ?? "play"} className={`lf-icon lf-icon-sm lf-env-toggle-icon${proxyAction?.busy ? " spin" : ""}`} />{proxyAction?.label ?? "启动代理"}</button>
+        </>}
+      />
 
-    <div className="lf-metrics">
-      <article className="lf-metric"><div className="lf-metric-label"><span>请求总量</span><WorkspaceIcon name="activity" className="lf-icon" /></div><div className="lf-metric-value">{selectedStatus.requestCount.toLocaleString("zh-CN")}<small>次</small></div><div className="lf-metric-sub good">当前环境累计请求</div><Sparkline /></article>
-      <article className="lf-metric"><div className="lf-metric-label"><span>当前吞吐</span><WorkspaceIcon name="refresh" className="lf-icon" /></div><div className="lf-metric-value">{logSummary.recentRequestCount}<small>req / 5m</small></div><div className="lf-metric-sub">最近五分钟请求</div><Sparkline tone="info" /></article>
-      <article className="lf-metric"><div className="lf-metric-label"><span>TCP 连接</span><WorkspaceIcon name="database" className="lf-icon" /></div><div className="lf-metric-value">{selectedStatus.tcpConnections}<small>个</small></div><div className="lf-metric-sub">{selectedStatus.tcpConnections > 0 ? "连接保持中" : "当前无活动连接"}</div><Sparkline /></article>
-      <article className="lf-metric"><div className="lf-metric-label"><span>错误率</span><WorkspaceIcon name="history" className="lf-icon" /></div><div className="lf-metric-value">{logSummary.errorRate.toFixed(2)}<small>%</small></div><div className={`lf-metric-sub ${errors > 0 || logSummary.errorLogCount > 0 ? "warn" : "good"}`}>{logSummary.errorLogCount > 0 ? `${logSummary.errorLogCount} 个失败请求` : "请求全部成功"}</div><Sparkline tone="warning" /></article>
-    </div>
-
-    <div className="lf-workbench-grid">
-      <section className="lf-panel lf-simple-table-panel">
-        <div className="lf-panel-head"><div><h3>环境</h3><span>{instances.length} 个代理实例</span></div><div className="lf-panel-head-actions"><button className="lf-text-button" type="button" disabled={bulkBusy || instances.length === 0} onClick={onStartAll}>启动全部</button><button className="lf-text-button" type="button" disabled={bulkBusy || instances.length === 0} onClick={onStopAll}>停止全部</button><button className="lf-text-button" type="button" disabled={instances.length === 0} onClick={onDuplicate}>复制当前</button></div></div>
-        <div className="lf-simple-toolbar lf-workbench-table-toolbar">
-          <label className="lf-search-control"><WorkspaceIcon name="search" className="lf-icon" /><input className="lf-search-input" type="search" aria-label="搜索环境" placeholder="搜索名称、端口或上游" value={instanceQuery} onChange={(event) => setInstanceQuery(event.target.value)} /></label>
-          <div className="lf-filter-chips">{([["all", `全部 ${instances.length}`], ["running", `运行中 ${running}`], ["stopped", `已停止 ${instances.filter((instance) => instance.status.state === "stopped").length}`], ["error", `异常 ${errors}`]] as const).map(([value, label]) => <button className={`lf-chip ${instanceFilter === value ? "active" : ""}`} type="button" key={value} onClick={() => selectInstanceFilter(value)}>{label}</button>)}</div>
-          <div className="lf-toolbar-spacer" />
-          <span className="lf-faint lf-small">{filteredInstances.length} 个</span>
+      <section className="lf-panel lf-workbench-project-panel" aria-label="项目目录配置">
+        <div className="lf-panel-head lf-workbench-project-head">
+          <div>
+            <h3>项目目录</h3>
+            <span>当前代理的项目根目录</span>
+          </div>
+          <div className="lf-workbench-project-meta">
+            <span className="lf-faint lf-small">运行中修改会自动重启</span>
+          </div>
         </div>
-        <div className="lf-table-wrap lf-workbench-table-wrap"><table className="lf-data-table lf-workbench-table"><colgroup><col className="lf-wb-col-env" /><col className="lf-wb-col-port" /><col className="lf-wb-col-upstream" /><col className="lf-wb-col-requests" /><col className="lf-wb-col-login" /><col className="lf-wb-col-actions" /></colgroup><thead><tr><th>环境</th><th className="lf-wb-port">端口</th><th>上游</th><th className="lf-wb-requests">请求</th><th className="lf-wb-login">登录</th><th className="lf-wb-actions">操作</th></tr></thead><tbody>
-          {filteredInstances.length === 0 ? <tr><td colSpan={6}><div className="lf-table-empty">{instances.length === 0 ? "还没有代理环境，点击新增环境创建第一个环境。" : "没有符合筛选条件的环境。"}</div></td></tr> : filteredInstances.map((instance) => <tr className={instance.selected ? "selected" : ""} key={instance.id} onClick={() => onSelectInstance(instance.id)}>
-            <td className="lf-wb-env"><div className="lf-cell-env"><span className={`lf-status-dot ${toneForState(instance.status.state)}`} title={instanceStatusLabel(instance.status.state)} /><strong>{instance.name}</strong>{instance.selected && <small>当前</small>}</div></td>
-            <td className="lf-cell-mono lf-wb-port">:{instance.port}</td>
-            <td className="lf-cell-mono lf-wb-upstream" title={instance.target}>{instance.target}</td>
-            <td className="lf-cell-mono lf-wb-requests">{instance.status.requestCount.toLocaleString("zh-CN")}</td>
-            <td className="lf-cell-mono lf-wb-login">{instance.loginCacheCount}</td>
-            <td className="lf-cell-actions" onClick={(event) => event.stopPropagation()}><div className="lf-row-actions"><InstanceToggleButton instance={instance} onToggle={onToggleInstance} /><button className="lf-mini-action danger" type="button" title="删除代理" aria-label={`删除 ${instance.name}`} onClick={() => { if (window.confirm(`确定删除代理环境“${instance.name}”吗？`)) onDelete(instance.id); }}><WorkspaceIcon name="trash" className="lf-icon lf-icon-sm" /></button></div></td>
-          </tr>)}
-        </tbody></table></div>
+        <div className="lf-workbench-project-body">
+          <div className="lf-workbench-project-input-shell">
+            <WorkspaceIcon name="folder" className="lf-icon lf-icon-sm" />
+            <input
+              id="lf-workbench-project-path"
+              className="lf-workbench-project-input"
+              aria-label="项目目录"
+              value={projectPathDraft}
+              title={config.projectPath}
+              placeholder="粘贴项目目录路径，或点击右侧选择"
+              spellCheck={false}
+              onChange={(event) => setProjectPathDraft(event.target.value)}
+              onBlur={() => { void saveProjectDirectory(); }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void saveProjectDirectory();
+                } else if (event.key === "Escape") {
+                  setProjectPathDraft(config.projectPath ?? "");
+                  event.currentTarget.blur();
+                }
+              }}
+            />
+          </div>
+          <button
+            className="lf-btn primary lf-workbench-project-select"
+            type="button"
+            title="选择项目目录；运行中修改会自动重启当前代理"
+            onClick={() => { void onChooseProjectDirectory(); }}
+          >选择项目目录</button>
+        </div>
       </section>
 
-      <section className="lf-panel">
-        <div className="lf-panel-head"><div><h3>最近活动</h3><span>实时事件流</span></div><button className="lf-text-button" type="button" onClick={() => onNavigate("activity")}>查看全部 →</button></div>
+      <section className="lf-panel lf-address-panel" aria-label="转发地址配置">
+        <div className="lf-panel-head">
+          <div>
+            <h3>转发地址</h3>
+            <span>/reqxml · {config.tcpTargets.length} 个转发目标</span>
+          </div>
+          <div className="lf-panel-head-actions">
+            <button className="lf-workbench-head-action" type="button" onClick={openAddressHistory}>
+              <WorkspaceIcon name="history" className="lf-icon lf-icon-sm" />历史地址
+            </button>
+          </div>
+        </div>
+        <div className="lf-address-list">
+          {addressDrafts.slice(0, 3).map((draft, index) => {
+            const key = (["hq", "jy", "zx"] as const)[index];
+            return <div className="lf-address-row" key={draft.id}>
+              <span className="lf-address-key">{key}</span>
+              <ForwardingAddressSelect
+                ref={index === 0 ? firstAddressSelectRef : undefined}
+                className="lf-address-input"
+                ariaLabel={`${key} 转发地址`}
+                value={draft.address}
+                placeholder={index === 0 ? "tcp://10.20.18.91:9101" : index === 1 ? "tcp://10.20.18.91:9102" : "tcp://10.20.18.91:9103"}
+                options={forwardingAddressHistoryForTarget(config.forwardingAddressHistory, key)}
+                open={openAddressIndex === index}
+                onOpen={() => setOpenAddressIndex(index)}
+                onClose={() => setOpenAddressIndex((current) => current === index ? undefined : current)}
+                onChange={(address) => updateAddress(index, address)}
+                onSelect={(address) => selectAddress(index, address)}
+                onBlur={() => void saveAddresses(addressDrafts)}
+              />
+            </div>;
+          })}
+        </div>
+      </section>
+
+      <section className="lf-panel lf-workbench-config" aria-label="监听配置">
+        <div className="lf-panel-head">
+          <div>
+            <h3>监听配置</h3>
+            <span>仅作用于当前代理</span>
+          </div>
+          <span className="lf-faint lf-small">修改后失焦保存，运行中自动重启</span>
+        </div>
+        <div className="lf-workbench-listener-body">
+          <label className="lf-workbench-listener-field">
+            <span className="lf-workbench-listener-label">监听主机 <small>HOST</small></span>
+            <input className="lf-workbench-listener-input" aria-label="监听主机" value={bindHostDraft} onChange={(event) => setBindHostDraft(event.target.value)} onBlur={() => { void saveServerPatch({ bindHost: bindHostDraft }); }} />
+            <small className="lf-workbench-listener-hint">本机访问地址</small>
+          </label>
+          <label className="lf-workbench-listener-field">
+            <span className="lf-workbench-listener-label">监听端口 <small>PORT</small></span>
+            <input className="lf-workbench-listener-input" aria-label="监听端口" type="number" value={portDraft} onChange={(event) => setPortDraft(event.target.value)} onBlur={() => { void saveServerPatch({ port: Number(portDraft) }); }} />
+            <small className="lf-workbench-listener-hint">范围 1 – 65535</small>
+          </label>
+          <label className="lf-workbench-listener-field">
+            <span className="lf-workbench-listener-label">超时时间 <small>MS</small></span>
+            <input className="lf-workbench-listener-input" aria-label="超时时间" type="number" value={timeoutDraft} onChange={(event) => setTimeoutDraft(event.target.value)} onBlur={() => { void saveServerPatch({ timeoutMs: Number(timeoutDraft) }); }} />
+            <small className="lf-workbench-listener-hint">当前 {config.server.timeoutMs / 1000} 秒</small>
+          </label>
+        </div>
+      </section>
+
+      <section className={`lf-panel lf-workbench-stats${statsCollapsed ? " collapsed" : ""}`} aria-label="次要运行概览">
+        <div className="lf-workbench-stats-title">
+          <WorkspaceIcon name="activity" className="lf-icon" />
+          <span>运行概览</span>
+          <small>次要信息</small>
+        </div>
+        <div className="lf-workbench-stats-values">
+          <span className="lf-workbench-stat"><span>请求总量</span><strong>{selectedStatus.requestCount.toLocaleString("zh-CN")}</strong></span>
+          <span className="lf-workbench-stat"><span>当前吞吐</span><strong>{logSummary.recentRequestCount} req/5m</strong></span>
+          <span className="lf-workbench-stat"><span>TCP 连接</span><strong>{selectedStatus.tcpConnections}</strong></span>
+          <span className="lf-workbench-stat"><span>错误率</span><strong className={errors > 0 || logSummary.errorLogCount > 0 ? "warn" : undefined}>{logSummary.errorRate.toFixed(2)}%</strong></span>
+        </div>
+        <button className="lf-workbench-stats-toggle" type="button" aria-expanded={!statsCollapsed} onClick={() => setStatsCollapsed((current) => !current)}>{statsCollapsed ? "展开" : "收起"}</button>
+      </section>
+
+      <section className="lf-panel lf-workbench-activity-panel" aria-label="最近活动">
+        <div className="lf-panel-head">
+          <div>
+            <h3>最近活动</h3>
+            <span>实时事件流</span>
+          </div>
+          <button className="lf-text-button" type="button" onClick={() => onNavigate("activity")}>查看全部 →</button>
+        </div>
         <div className="lf-activity-list">
-          {logSummary.recentLogs.length === 0 ? <p className="lf-panel-empty">暂无活动记录。</p> : logSummary.recentLogs.map((entry, index) => <button className="lf-activity-item" type="button" key={`${entry.timestamp}-${index}`} onClick={() => onNavigate("activity")}>
-            <span className={`lf-activity-icon ${entry.level}`}><WorkspaceIcon name={entry.level === "error" || entry.level === "warn" ? "history" : entry.requestPath !== undefined ? "debug" : "activity"} className="lf-icon lf-icon-sm" /></span>
-            <span className="lf-activity-copy"><strong><LogRowLabel message={entry.message} requestParams={entry.requestParams} /></strong><small>{logDetail(entry)}</small></span>
-            <time>{formatClock(entry.timestamp)}</time>
-          </button>)}
+          {logSummary.recentLogs.length === 0 ? <p className="lf-panel-empty">暂无活动记录。</p> : logSummary.recentLogs.map((entry, index) => {
+            const tone = activityTone(entry);
+            const icon = tone === "success" ? "check" : tone === "error" ? "close" : tone === "warn" ? "warning" : (entry.requestPath !== undefined || entry.requestParams !== undefined) ? "send" : "activity";
+            return <button className="lf-activity-item" type="button" key={`${entry.timestamp}-${index}`} onClick={() => onNavigate("activity")}>
+              <span className={`lf-activity-icon ${tone}`}><WorkspaceIcon name={icon} className="lf-icon lf-icon-sm" /></span>
+              <span className="lf-activity-copy"><strong><LogRowLabel message={entry.message} requestParams={entry.requestParams} /></strong><small>{logDetail(entry)}</small></span>
+              <time>{formatClock(entry.timestamp)}</time>
+            </button>;
+          })}
         </div>
       </section>
-    </div>
-
-    <div className="lf-quick-actions">
-      <button className="lf-quick-action" type="button" onClick={() => onNavigate("session")}><span className="lf-quick-icon"><WorkspaceIcon name="session" /></span><span><strong>查看登录缓存</strong><span>{Object.keys(loginCache).length} 个字段</span></span></button>
-      <button className="lf-quick-action" type="button" onClick={() => onNavigate("build")}><span className="lf-quick-icon"><WorkspaceIcon name="package" /></span><span><strong>构建资源</strong><span>加密或解密 .d 资源</span></span></button>
-      <button className="lf-quick-action" type="button" onClick={() => onNavigate("kv")}><span className="lf-quick-icon"><WorkspaceIcon name="kv" /></span><span><strong>打开数据浏览器</strong><span>缓存、文件与变量</span></span></button>
-      <button className="lf-quick-action" type="button" onClick={() => onNavigate("activity")}><span className="lf-quick-icon"><WorkspaceIcon name="activity" /></span><span><strong>查看活动</strong><span>{logs.length} 条最近事件</span></span></button>
-    </div>
   </section>;
 }
 
@@ -491,16 +556,16 @@ export function ActivityPage({ logs, active = true, onClear, onInspect, onFillJs
     await onClear();
   };
   return <section className="lf-view-body">
-    <WorkspacePageHeader eyebrow="Runtime · Activity" title="活动" badge={<span className="lf-scope-pill"><span className="lf-status-dot running" /><strong>实时</strong></span>} description="代理生命周期、请求结果、缓存写入和错误统一进入活动流。点击任意记录查看完整入参与应答。" actions={<><button className="lf-btn" type="button" onClick={exportLogs} disabled={filtered.length === 0}>导出</button><button className="lf-btn danger" type="button" onClick={() => void clearLogs()} disabled={logs.length === 0}>清空</button></>} />
+    <WorkspacePageHeader eyebrow="Runtime · Logs" title="日志" badge={<span className="lf-scope-pill"><span className="lf-status-dot running" /><strong>实时</strong></span>} description="代理生命周期、请求结果、缓存写入和错误统一记录到日志中。点击任意记录查看完整入参与应答。" actions={<><button className="lf-btn" type="button" onClick={exportLogs} disabled={filtered.length === 0}>导出</button><button className="lf-btn danger" type="button" onClick={() => void clearLogs()} disabled={logs.length === 0}>清空</button></>} />
     <section className="lf-panel lf-simple-table-panel">
       <div className="lf-simple-toolbar"><label className="lf-search-control"><WorkspaceIcon name="search" className="lf-icon" /><input className="lf-search-input" type="search" placeholder="搜索路径、Action 或消息" value={query} onChange={(event) => setQuery(event.target.value)} /></label><div className="lf-filter-chips">{([['all', '全部'], ['request', '请求'], ['cache', '缓存'], ['error', '错误']] as const).map(([value, label]) => <button className={`lf-chip ${kind === value ? "active" : ""}`} type="button" key={value} onClick={() => setKind(value)}>{label}</button>)}</div><div className="lf-toolbar-spacer" /><span className="lf-faint lf-small">最近 {matching.length} 条</span></div>
       <div className="lf-table-wrap"><table className="lf-data-table lf-activity-table"><colgroup><col className="lf-act-col-time" /><col className="lf-act-col-level" /><col className="lf-act-col-event" /><col className="lf-act-col-status" /><col className="lf-act-col-duration" /><col className="lf-act-col-actions" /></colgroup><thead><tr><th>时间</th><th>级别</th><th>事件</th><th>状态</th><th>耗时</th><th>操作</th></tr></thead><tbody>
-        {filtered.length === 0 ? <tr><td colSpan={6}><div className="lf-table-empty">暂无活动记录。</div></td></tr> : filtered.map((entry, index) => {
+        {filtered.length === 0 ? <tr><td colSpan={6}><div className="lf-table-empty">暂无日志记录。</div></td></tr> : filtered.map((entry, index) => {
           const mock = isMockLog(entry);
           const status = entry.statusCode === undefined ? "—" : String(entry.statusCode);
           const focused = focusEntry !== undefined && isSameActivityLogEntry(entry, focusEntry);
           const openDetails = () => onInspect(entry, filtered);
-          const handleKeyDown = (event: KeyboardEvent<HTMLTableRowElement>) => {
+          const handleKeyDown = (event: ReactKeyboardEvent<HTMLTableRowElement>) => {
             // 操作按钮自行处理键盘事件，避免回车触发整行详情。
             if (event.target !== event.currentTarget) return;
             if (event.key === "Enter" || event.key === " ") {

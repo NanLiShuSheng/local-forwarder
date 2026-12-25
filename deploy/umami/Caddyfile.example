@@ -16,6 +16,14 @@ analytics.finbr.asia {
 		reverse_proxy 127.0.0.1:3000
 	}
 
+	@history path /activity-history /activity-history/*
+	handle @history {
+		basic_auth {
+			admin REPLACE_WITH_CADDY_PASSWORD_HASH
+		}
+		reverse_proxy 127.0.0.1:3001
+	}
+
 	handle {
 		basic_auth {
 			admin REPLACE_WITH_CADDY_PASSWORD_HASH

@@ -41,6 +41,10 @@ export type WorkspaceIconName =
   | "refresh"
   | "more"
   | "edit"
+  | "folder"
+  | "link"
+  | "wallet"
+  | "warning"
   | "external-link"
   | "arrow-right";
 
@@ -80,6 +84,10 @@ export const workspaceIconPaths: Record<WorkspaceIconName, string[]> = {
   refresh: ["M20 7v5h-5", "M4 17v-5h5", "M6.1 8.5A7 7 0 0 1 19 12", "M17.9 15.5A7 7 0 0 1 5 12"],
   more: ["M6 12h.01", "M12 12h.01", "M18 12h.01"],
   edit: ["M4 20h4L19 9l-4-4L4 16v4z", "M13 7l4 4"],
+  folder: ["M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"],
+  link: ["M10 13a5 5 0 0 0 7.1 0l2-2a5 5 0 0 0-7.1-7.1l-1.2 1.2", "M14 11a5 5 0 0 0-7.1 0l-2 2A5 5 0 0 0 12 20.1l1.2-1.2"],
+  wallet: ["M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z", "M4 9h16", "M15 12h5v4h-5a2 2 0 0 1 0-4Z"],
+  warning: ["M12 4 3.5 20h17z", "M12 9v4M12 16h.01"],
   "external-link": ["M14 4h6v6", "M20 4 11 13", "M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5"],
   "arrow-right": ["M5 12h14", "m14 7 5 5-5 5"],
 };
@@ -116,7 +124,7 @@ export const workspaceGroups: Record<WorkspaceGroupKey, WorkspaceGroup> = {
     items: [
       { route: "workbench", label: "工作台", icon: "workbench" },
       { route: "debug", label: "请求调试", icon: "debug" },
-      { route: "activity", label: "活动", icon: "activity" },
+      { route: "activity", label: "日志", icon: "activity" },
       { route: "json", label: "JSON 可视化", icon: "json" },
       { route: "mock", label: "Mock 数据", icon: "mock" },
       { route: "local-service", label: "本地服务器", icon: "database" },

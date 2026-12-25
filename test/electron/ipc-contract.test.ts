@@ -101,4 +101,6 @@ test("test identity customer query reuses the request debug endpoint", async () 
   const handlerSource = source.slice(start, end);
   assert.doesNotMatch(handlerSource, /routeAddress|parseLocalServiceRouteAddress/);
   assert.match(handlerSource, /const customerRequest: ManualRequestConfig = \{\s*host: payload\.host,\s*port: payload\.port,\s*paramsText,\s*transport: payload\.transport,/);
+  assert.match(handlerSource, /const fundAccount = getTestIdCardFundAccount\(loginValues\);/);
+  assert.match(handlerSource, /\.\.\.\(fundAccount === undefined \? \{\} : \{ fundAccount \}\)/);
 });

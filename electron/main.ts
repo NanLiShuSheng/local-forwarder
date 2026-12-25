@@ -15,7 +15,7 @@ import { createRendererSecurityPolicy, type RendererSecurityPolicy } from "./sec
 import { createSaveConfigHandler, createTrustedIpcHandler, type IpcHandler } from "./ipc";
 import { runLocalMockTest } from "./mock-test";
 import { createManualRequestLogEntry, extractManualLoginValues, ManualTcpRequestBridge, sendManualRequest } from "../src/core/request/manual-request";
-import { buildTestIdCardCustomerParams, isTestIdCardLoginRequest, parseTestIdCardCustomerInfo } from "../src/shared/test-id-card";
+import { buildTestIdCardCustomerParams, getTestIdCardFundAccount, isTestIdCardLoginRequest, parseTestIdCardCustomerInfo } from "../src/shared/test-id-card";
 import { formatManualRequestParams } from "../src/shared/manual-request";
 import { runResponseComparison } from "./response-compare";
 import { getLocalServiceTestRequestValidationError, getManualRequestConfigValidationError, getMockTestRequestValidationError, getResponseCompareRequestValidationError, isValidLocalServiceTestRequest, isValidManualRequestConfig, isValidMockTestRequest, isValidResponseCompareRequest } from "../src/shared/validation";
@@ -125,6 +125,7 @@ function registerIpcHandlers(policy: RendererSecurityPolicy): void {
     timeoutMs: number,
   ): Promise<TestIdCardResult> => {
     try {
+      const fundAccount = getTestIdCardFundAccount(loginValues);
       const params = buildTestIdCardCustomerParams(payload.paramsText, loginResponseBody, loginValues);
       const paramsText = formatManualRequestParams(params);
       const customerRequest: ManualRequestConfig = {
@@ -140,7 +141,12 @@ function registerIpcHandlers(policy: RendererSecurityPolicy): void {
       );
       manager.recordLog(createManualRequestLogEntry(customerRequest, customerResult));
       try {
-        return { ok: true, info: parseTestIdCardCustomerInfo(customerResult.body), durationMs: customerResult.durationMs };
+        return {
+          ok: true,
+          info: parseTestIdCardCustomerInfo(customerResult.body),
+          ...(fundAccount === undefined ? {} : { fundAccount }),
+          durationMs: customerResult.durationMs,
+        };
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : "客户信息解析失败", durationMs: customerResult.durationMs };
       }

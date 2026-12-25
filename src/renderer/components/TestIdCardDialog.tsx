@@ -1,6 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import type { TestIdCardInfo, TestIdCardResult } from "../../shared/contracts";
+import {
+  normalizeTestIdCardDateInput,
+  suggestTestIdCardValidFrom,
+  suggestTestIdCardValidityValue,
+  suggestTestIdCardValidTo,
+  type TestIdCardValidityField,
+} from "../../shared/test-id-card";
 import { H5Select, type H5SelectOption } from "./H5Select";
+import { ProxyDatePicker } from "./ProxyDatePicker";
+import { WorkspaceIcon } from "./WorkspaceChrome";
 
 const frontTemplate = new URL("../assets/idcard/front.jpg", import.meta.url).href;
 const backTemplate = new URL("../assets/idcard/back.jpg", import.meta.url).href;
@@ -113,15 +122,6 @@ function splitDate(value: string): { year: string; month: string; day: string } 
   return digits.length === 8 ? { year: digits.slice(0, 4), month: digits.slice(4, 6), day: digits.slice(6, 8) } : undefined;
 }
 
-function normalizeDateInput(value: string, allowLongTerm = false): string {
-  const text = value.trim();
-  if (allowLongTerm) {
-    if (text.includes("长期")) return "长期";
-    if ("长期".startsWith(text)) return text;
-  }
-  return text.replace(/\D/g, "").slice(0, 8);
-}
-
 function selectPortraitTemplate(info: TestIdCardInfo): string {
   const templates = info.sex === "女" ? femalePortraitTemplates : malePortraitTemplates;
   const lastCharacter = info.idNumber.trim().slice(-1).toUpperCase();
@@ -158,6 +158,13 @@ function drawFrontCard(template: HTMLImageElement, portrait: HTMLImageElement, i
   return canvas.toDataURL("image/png");
 }
 
+/**
+ * 将证件信息绘制到国徽面模板并导出 PNG data URL。
+ *
+ * @param template 已加载的国徽面模板图片；长期有效时由调用方传入无日期的长期版模板。
+ * @param info 当前待渲染的证件信息，其中有效期截止日会在绘制前再次归一。
+ * @returns 可直接放入 img 或导出的 PNG data URL。
+ */
 function renderBackCard(template: HTMLImageElement, info: TestIdCardInfo): string {
   const canvas = createCanvas();
   const ctx = canvas.getContext("2d");
@@ -179,16 +186,18 @@ function renderBackCard(template: HTMLImageElement, info: TestIdCardInfo): strin
     drawFittedText(ctx, info.validFrom, 367, 504, 150, 30, 20);
   }
 
-  const validTo = splitDate(info.validTo);
+  // 兼容初始数据或外部状态直接传入 30001231 的情况，绘制前统一转成“长期”，避免落入日期拆分分支。
+  const validToText = normalizeTestIdCardDateInput(info.validTo, true);
+  const validTo = splitDate(validToText);
   if (validTo !== undefined) {
     ctx.font = cardFont(32);
     ctx.fillText(validTo.year, 551, 504);
     ctx.fillText(validTo.month, 633, 504);
     ctx.fillText(validTo.day, 675, 504);
-  } else if (info.validTo === "长期") {
+  } else if (validToText === "长期") {
     drawFittedText(ctx, "长期", 555, 502, 130, 32, 24);
-  } else if (info.validTo !== "") {
-    drawFittedText(ctx, info.validTo, 551, 504, 220, 30, 20);
+  } else if (validToText !== "") {
+    drawFittedText(ctx, validToText, 551, 504, 220, 30, 20);
   }
   return canvas.toDataURL("image/png");
 }
@@ -214,24 +223,72 @@ function downloadImage(source: string, filename: string): void {
   anchor.click();
 }
 
+/**
+ * 展示可编辑的测试身份证预览，并在重新生成时同步更新正反面和合并导出图。
+ *
+ * @param result 客户信息查询成功后生成的初始证件结果。
+ * @param onClose 关闭预览弹窗的回调。
+ * @returns 身份证编辑与预览弹窗。
+ */
 export function TestIdCardDialog({ result, onClose }: TestIdCardDialogProps) {
-  const [info, setInfo] = useState<TestIdCardInfo>(() => ({ ...result.info }));
-  const [renderInfo, setRenderInfo] = useState<TestIdCardInfo>(() => ({ ...result.info }));
+  const [info, setInfo] = useState<TestIdCardInfo>(() => ({
+    ...result.info,
+    // 初始结果若直接携带 30001231，进入编辑器时立即归一，保证输入框和预览都展示“长期”。
+    validTo: normalizeTestIdCardDateInput(result.info.validTo, true),
+  }));
+  const [renderInfo, setRenderInfo] = useState<TestIdCardInfo>(() => ({
+    ...result.info,
+    validTo: normalizeTestIdCardDateInput(result.info.validTo, true),
+  }));
   const [rendered, setRendered] = useState<RenderedCards>();
   const [error, setError] = useState<string>();
   const [rendering, setRendering] = useState(true);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  // 记录用户最近主动修改的有效期字段，聚焦另一字段时据此给出对应默认值。
+  const lastEditedValidityRef = useRef<TestIdCardValidityField | undefined>(undefined);
   const hasPendingChanges = JSON.stringify(info) !== JSON.stringify(renderInfo);
   const customerLabel = `${renderInfo.name}${renderInfo.customerNumber === "" ? "" : ` · ${renderInfo.customerNumber}`}`;
+  const fundAccount = result.fundAccount?.trim();
+  // 年龄规则只用于在日期选择器中提供默认值，不限制用户选择任意测试期限。
+  const suggestedValidTo = suggestTestIdCardValidTo(info.birthDate, info.validFrom);
 
   function updateInfo<K extends keyof TestIdCardInfo>(key: K, value: TestIdCardInfo[K]): void {
     setInfo((current) => ({ ...current, [key]: value }));
   }
 
+  /**
+   * 处理有效期起或有效期止的显式编辑，并记录本次修改来源。
+   * 只有用户主动变更才更新来源字段，避免自动补值反向覆盖刚输入的源字段。
+   *
+   * @param field 用户当前修改的有效期字段。
+   * @param value 归一后的日期文本或“长期”。
+   */
+  function handleValidityChange(field: TestIdCardValidityField, value: string): void {
+    lastEditedValidityRef.current = field;
+    setInfo((current) => ({ ...current, [field]: value }));
+  }
+
+  /**
+   * 在另一个有效期字段获得焦点时填入按办证年龄推导的默认值。
+   *
+   * @param field 当前获得焦点的有效期字段。
+   */
+  function handleValidityFocus(field: TestIdCardValidityField): void {
+    const lastEdited = lastEditedValidityRef.current;
+    // 尚未修改过有效期，或焦点仍在刚修改的源字段内时，不覆盖用户当前输入。
+    if (lastEdited === undefined || lastEdited === field) return;
+    setInfo((current) => {
+      const suggestion = suggestTestIdCardValidityValue(lastEdited, current.birthDate, current.validFrom, current.validTo);
+      // 仅当规则给出当前聚焦字段的建议值且与现值不同才写回，避免无效状态更新。
+      if (suggestion === undefined || suggestion.field !== field || current[field] === suggestion.value) return current;
+      return { ...current, [field]: suggestion.value };
+    });
+  }
+
   useEffect(() => {
     let cancelled = false;
     const render = async () => {
-      setRendered(undefined);
+      // 重新生成时保留上一版预览，直到新图完成再替换，避免预览区域高度先收缩再恢复。
       setError(undefined);
       setRendering(true);
       try {
@@ -244,7 +301,7 @@ export function TestIdCardDialog({ result, onClose }: TestIdCardDialogProps) {
         ]);
         if (cancelled) return;
         const frontSource = drawFrontCard(front, portrait, renderInfo);
-        const selectedBack = renderInfo.validTo === "长期" ? backLong : back;
+        const selectedBack = normalizeTestIdCardDateInput(renderInfo.validTo, true) === "长期" ? backLong : back;
         const backSource = renderBackCard(selectedBack, renderInfo);
         const combined = await combineCards(frontSource, backSource);
         if (!cancelled) {
@@ -267,7 +324,8 @@ export function TestIdCardDialog({ result, onClose }: TestIdCardDialogProps) {
   useEffect(() => {
     closeButtonRef.current?.focus();
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      // 日期日历已在捕获阶段阻止 Esc 冒泡并 preventDefault，这里再兜底避免同时关闭整个预览。
+      if (event.key === "Escape" && !event.defaultPrevented) onClose();
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
@@ -281,16 +339,38 @@ export function TestIdCardDialog({ result, onClose }: TestIdCardDialogProps) {
         </div>
         <div className="lf-id-card-head-actions">
           <span className="lf-id-card-customer" title={customerLabel}><span>{customerLabel}</span></span>
+          {fundAccount !== undefined && fundAccount !== "" && <span className="lf-id-card-fund-account" title={`资金账号：${fundAccount}`} aria-label={`资金账号：${fundAccount}`}><WorkspaceIcon name="wallet" className="lf-icon" /><span>{fundAccount}</span></span>}
           <button ref={closeButtonRef} className="lf-activity-detail-close" type="button" aria-label="关闭测试证件预览" onClick={onClose}>×</button>
         </div>
       </header>
 
       <div className="lf-id-card-body">
-        {error !== undefined ? <div className="lf-id-card-error">{error}</div> : rendered === undefined ? <div className="lf-id-card-loading">正在生成测试证件…</div> : <div className="lf-id-card-grid">
-          <figure className="lf-id-card-preview"><img src={rendered.front} alt="测试身份证人像面预览" /><figcaption>人像面</figcaption></figure>
-          <figure className="lf-id-card-preview"><img src={rendered.back} alt="测试身份证国徽面预览" /><figcaption>国徽面</figcaption></figure>
+        {error !== undefined ? <div className="lf-id-card-error">{error}</div> : <div className="lf-id-card-grid" aria-busy={rendered === undefined}>
+          <figure className="lf-id-card-preview">
+            {rendered === undefined ? <div className="lf-id-card-preview-placeholder" aria-hidden="true" /> : <img src={rendered.front} alt="测试身份证人像面预览" />}
+            <figcaption>人像面</figcaption>
+          </figure>
+          <figure className="lf-id-card-preview">
+            {rendered === undefined ? <div className="lf-id-card-preview-placeholder" aria-hidden="true" /> : <img src={rendered.back} alt="测试身份证国徽面预览" />}
+            <figcaption>国徽面</figcaption>
+          </figure>
+          {rendered === undefined && <div className="lf-id-card-loading" role="status"><span>正在生成测试证件…</span></div>}
         </div>}
-        <form id="lf-id-card-editor" className="lf-id-card-editor" onSubmit={(event) => { event.preventDefault(); setRenderInfo({ ...info }); }}>
+        <form
+          id="lf-id-card-editor"
+          className="lf-id-card-editor"
+          onSubmit={(event) => {
+            event.preventDefault();
+            // 任意测试期限都允许重新生成，提交前只归一 30001231 等长期有效编码，保留用户输入的错误期限用于测试。
+            const nextInfo = {
+              ...info,
+              validFrom: normalizeTestIdCardDateInput(info.validFrom),
+              validTo: normalizeTestIdCardDateInput(info.validTo, true),
+            };
+            setInfo(nextInfo);
+            setRenderInfo(nextInfo);
+          }}
+        >
           <label className="lf-id-card-editor-field">
             <span>姓名</span>
             <input value={info.name} onChange={(event) => updateInfo("name", event.target.value)} />
@@ -305,20 +385,33 @@ export function TestIdCardDialog({ result, onClose }: TestIdCardDialogProps) {
           </label>
           <label className="lf-id-card-editor-field">
             <span>出生日期</span>
-            <input value={info.birthDate} placeholder="YYYYMMDD" inputMode="numeric" maxLength={8} onChange={(event) => updateInfo("birthDate", normalizeDateInput(event.target.value))} />
+            <input value={info.birthDate} placeholder="YYYYMMDD" inputMode="numeric" maxLength={8} onChange={(event) => updateInfo("birthDate", normalizeTestIdCardDateInput(event.target.value))} />
           </label>
           <label className="lf-id-card-editor-field">
             <span>身份证号</span>
             <input value={info.idNumber} spellCheck={false} onChange={(event) => updateInfo("idNumber", event.target.value)} />
           </label>
-          <label className="lf-id-card-editor-field">
+          <div className="lf-id-card-editor-field">
             <span>有效期起</span>
-            <input value={info.validFrom} placeholder="YYYYMMDD" inputMode="numeric" maxLength={8} onChange={(event) => updateInfo("validFrom", normalizeDateInput(event.target.value))} />
-          </label>
-          <label className="lf-id-card-editor-field">
+            <ProxyDatePicker
+              ariaLabel="有效期起"
+              value={info.validFrom}
+              onChange={(value) => handleValidityChange("validFrom", value)}
+              onFocus={() => handleValidityFocus("validFrom")}
+              suggestedValue={suggestTestIdCardValidFrom(info.birthDate, info.validTo, info.validFrom)}
+            />
+          </div>
+          <div className="lf-id-card-editor-field">
             <span>有效期止</span>
-            <input value={info.validTo} placeholder="YYYYMMDD 或 长期" inputMode="numeric" maxLength={8} onChange={(event) => updateInfo("validTo", normalizeDateInput(event.target.value, true))} />
-          </label>
+            <ProxyDatePicker
+              ariaLabel="有效期止"
+              value={info.validTo}
+              onChange={(value) => handleValidityChange("validTo", value)}
+              onFocus={() => handleValidityFocus("validTo")}
+              allowLongTerm
+              suggestedValue={suggestedValidTo}
+            />
+          </div>
           <label className="lf-id-card-editor-field">
             <span>签发机关</span>
             <input value={info.issuingAuthority} onChange={(event) => updateInfo("issuingAuthority", event.target.value)} />

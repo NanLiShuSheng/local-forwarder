@@ -57,10 +57,13 @@ test("renderer places forwarding address editing inside the workbench without a 
   assert.doesNotMatch(appSource, /route === "addresses"/);
   assert.doesNotMatch(appSource, /EnvironmentPage|route === "environment"/);
   assert.match(pageSource, /export function WorkbenchPage/);
-  assert.ok(pageSource.indexOf("lf-workbench-config") < pageSource.indexOf("lf-forwarding-settings"));
-  assert.ok(pageSource.indexOf("lf-forwarding-settings") < pageSource.indexOf("lf-metrics"));
+  assert.ok(pageSource.indexOf("lf-workbench-project-panel") < pageSource.indexOf("lf-address-panel"));
+  assert.ok(pageSource.indexOf("lf-address-panel") < pageSource.indexOf("lf-workbench-config"));
+  assert.ok(pageSource.indexOf("lf-workbench-config") < pageSource.indexOf("lf-workbench-stats"));
+  assert.ok(pageSource.indexOf("lf-workbench-stats") < pageSource.indexOf("lf-workbench-activity-panel"));
   assert.doesNotMatch(pageSource, /只读 · 当前环境/);
-  assert.match(styleSource, /\.lf-address-grid[^}]*grid-template-columns:\s*repeat\(3, minmax\(0, 1fr\)\)/);
+  assert.match(styleSource, /\.lf-address-row[^}]*grid-template-columns:\s*38px minmax\(0, 1fr\)/);
+  assert.doesNotMatch(styleSource, /\.lf-address-grid\b/);
 });
 
 test("renderer exposes manual login cache and project directory controls", async () => {
@@ -75,7 +78,7 @@ test("renderer exposes manual login cache and project directory controls", async
   assert.match(source, /selectProjectDirectory/);
   assert.match(pageSource, /parseDirectoryInput/);
   assert.match(pageSource, /projectPathDraft/);
-  assert.match(pageSource, /lf-project-bar/);
+  assert.match(pageSource, /lf-workbench-project-input-shell/);
   assert.doesNotMatch(pageSource, /<input value=\{config\.projectPath \?\? ""\} readOnly/);
 });
 
@@ -170,10 +173,12 @@ test("forwarding address and request controls use the shared green light and dar
     readFile("src/renderer/components/RequestPage.tsx", "utf8"),
     readFile("src/renderer/styles.css", "utf8"),
   ]);
-  assert.match(pageSource, /className="lf-address-field"/);
-  assert.match(pageSource, /className="lf-control mono"/);
+  assert.match(pageSource, /lf-address-row/);
+  assert.doesNotMatch(pageSource, /lf-address-side/);
+  assert.match(pageSource, /className="lf-address-input"/);
   assert.match(requestSource, /className="lf-control mono"/);
   assert.match(styleSource, /\.lf-control\s*\{[^}]*color:\s*var\(--text-primary\);[^}]*background:\s*var\(--lf-panel-2\)/);
+  assert.match(styleSource, /\.lf-address-input\s*\{[^}]*color:\s*var\(--text-secondary\)/);
   assert.match(styleSource, /\.app-shell\s*\{[\s\S]*?--accent:\s*#54c091;/);
   assert.match(styleSource, /\.app-shell\[data-theme="light"\]\s*\{[\s\S]*?--accent:\s*#0f9f76;/);
   assert.doesNotMatch(styleSource, /#111e32|#e8effa/i);

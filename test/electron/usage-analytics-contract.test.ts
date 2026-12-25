@@ -18,13 +18,15 @@ test("app launch analytics runs once after the first window is created", async (
   assert.match(main, /IPC_CHANNELS\.trackUsageEvent[\s\S]*?appVersion: app\.getVersion\(\)/);
 });
 
-test("self-hosted Umami deployment keeps the dashboard private and exposes only ingestion", async () => {
-  const [compose, caddy, docs, env, deployScript] = await Promise.all([
+test("self-hosted Umami keeps dashboards and full history private and exposes only ingestion", async () => {
+  const [compose, caddy, docs, env, deployScript, historyServer, historyUnit] = await Promise.all([
     readFile("deploy/umami/docker-compose.yml", "utf8"),
     readFile("deploy/umami/Caddyfile.example", "utf8"),
     readFile("docs/usage-analytics.md", "utf8"),
     readFile("deploy/umami/.env.example", "utf8"),
     readFile("scripts/deploy-umami.sh", "utf8"),
+    readFile("deploy/umami/history/server.py", "utf8"),
+    readFile("deploy/umami/history/local-forwarder-umami-history.service", "utf8"),
   ]);
 
   assert.match(compose, /127\.0\.0\.1:3000:3000/);
@@ -36,7 +38,10 @@ test("self-hosted Umami deployment keeps the dashboard private and exposes only 
   assert.match(env, /TWO_FACTOR_ENCRYPTION_KEY/);
   assert.match(caddy, /@ingest \{[\s\S]*?path \/api\/send[\s\S]*?method POST[\s\S]*?\}/);
   assert.match(caddy, /basic_auth \{/);
+  assert.equal((caddy.match(/basic_auth \{/g) ?? []).length, 2);
   assert.match(caddy, /@api path \/api\/\*/);
+  assert.match(caddy, /@history path \/activity-history \/activity-history\/\*/);
+  assert.match(caddy, /reverse_proxy 127\.0\.0\.1:3001/);
   assert.match(docs, /USAGE_ANALYTICS_WEBSITE_ID/);
   assert.match(docs, /近 30 天/);
   assert.match(docs, /count\(DISTINCT s\.distinct_id\)/);
@@ -48,4 +53,14 @@ test("self-hosted Umami deployment keeps the dashboard private and exposes only 
   assert.match(deployScript, /compose up -d/);
   assert.match(deployScript, /sudo -n docker info/);
   assert.match(deployScript, /Caddy was not modified/);
+  assert.match(docs, /\/activity-history\//);
+  assert.match(docs, /api\/history/);
+  assert.match(historyServer, /DEFAULT_HOST = "127\.0\.0\.1"/);
+  assert.match(historyServer, /DEFAULT_PORT = 3001/);
+  assert.match(historyServer, /sql_literal/);
+  assert.match(historyServer, /normalize_uuid/);
+  assert.match(historyUnit, /User=deploy/);
+  assert.match(historyUnit, /UMAMI_HISTORY_HOST=127\.0\.0\.1/);
+  assert.match(historyUnit, /UMAMI_HISTORY_PORT=3001/);
+  assert.match(historyUnit, /Restart=always/);
 });

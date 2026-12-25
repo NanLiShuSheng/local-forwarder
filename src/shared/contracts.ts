@@ -86,7 +86,7 @@ export interface TestIdCardInfo {
 }
 
 export type TestIdCardResult =
-  | { ok: true; info: TestIdCardInfo; durationMs?: number }
+  | { ok: true; info: TestIdCardInfo; fundAccount?: string; durationMs?: number }
   | { ok: false; error: string; durationMs?: number };
 
 export interface ResponseCompareRequest {

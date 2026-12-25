@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import type { ProxyInstanceSummary, RuntimeState } from "../../src/shared/contracts";
+import type { LogEntry, ProxyInstanceSummary, RuntimeState } from "../../src/shared/contracts";
+import type { WorkbenchProxyAction } from "../../src/renderer/components/WorkspacePages";
 import { orderProxyInstancesForDisplay } from "../../src/renderer/components/ProxyInstanceSidebar";
 import { workspaceGroups } from "../../src/renderer/workspace-navigation";
 
@@ -18,19 +19,19 @@ function proxySummary(id: string, state: ProxyInstanceSummary["status"]["state"]
   };
 }
 
-type WorkbenchProxyAction = {
-  label: string;
-  icon: "play" | "stop" | "refresh";
-  busy: boolean;
-  active: boolean;
-};
-
 type ProxyToggleActionForState = (state: RuntimeState) => WorkbenchProxyAction;
+type ActivityToneForEntry = (entry: LogEntry) => "success" | "error" | "warn" | "info";
 
 async function loadProxyToggleActionForState(): Promise<ProxyToggleActionForState> {
   const module = await import("../../src/renderer/components/WorkspacePages") as unknown as { proxyToggleActionForState?: unknown };
   assert.equal(typeof module.proxyToggleActionForState, "function");
   return module.proxyToggleActionForState as ProxyToggleActionForState;
+}
+
+async function loadActivityTone(): Promise<ActivityToneForEntry> {
+  const module = await import("../../src/renderer/components/WorkspacePages") as unknown as { activityTone?: unknown };
+  assert.equal(typeof module.activityTone, "function");
+  return module.activityTone as ActivityToneForEntry;
 }
 
 test("proxy sidebar moves started proxies above stopped ones while preserving manual order", () => {
@@ -60,70 +61,114 @@ test("proxy sidebar keeps the manual order when every proxy is running", () => {
   );
 });
 
-test("workbench renders proxy instance management actions", async () => {
+test("workbench renders current proxy management actions without environment controls", async () => {
   const environment = await readFile("src/renderer/components/WorkspacePages.tsx", "utf8");
   const app = await readFile("src/renderer/App.tsx", "utf8");
-  const styles = await readFile("src/renderer/styles.css", "utf8");
+  const workbench = environment.match(/export function WorkbenchPage[\s\S]*?export interface ActivityPageProps/)?.[0] ?? "";
   assert.match(environment, /className="lf-panel lf-workbench-config"/);
   assert.match(environment, /onCreate/);
-  assert.match(environment, /onDuplicate/);
   assert.match(environment, /onDelete/);
+  assert.match(environment, /onToggleInstance/);
   assert.match(app, /listProxyInstances/);
   assert.match(app, /selectProxyInstance/);
   assert.match(app, /createProxyInstance/);
   assert.match(app, /duplicateProxyInstance/);
   assert.doesNotMatch(app, /<EnvironmentPage/);
   assert.doesNotMatch(environment, /ProxyInstancePanel|当前环境配置|Environment details/);
-  assert.match(environment, /className="lf-mini-action danger"[\s\S]*name="trash"/);
-  assert.match(styles, /\.lf-mini-action\s*\{[^}]*place-items:\s*center[^}]*padding:\s*0[^}]*line-height:\s*0/);
-  assert.match(styles, /\.lf-mini-action > \.lf-icon\s*\{[^}]*display:\s*block/);
+  assert.match(workbench, /<WorkspaceIcon name="trash" className="lf-icon lf-icon-sm" \/>删除代理/);
+  assert.match(workbench, /<WorkspaceIcon name="database" className="lf-icon lf-icon-sm" \/>新增代理/);
+  assert.match(workbench, /window\.confirm\(`确定删除代理“\$\{selectedInstance\.name\}”吗？`\)/);
+  assert.match(workbench, /onDelete\(selectedInstance\.id\)/);
+  assert.doesNotMatch(workbench, /onDuplicate|onStartAll|onStopAll|onOpenDock|onSelectInstance|bulkBusy|打开日志|新增环境|启动全部|停止全部|复制当前/);
 });
 
-test("workbench places the project and listener controls above metrics", async () => {
+test("workbench orders project, forwarding, listener controls, metrics, and activity by usage priority", async () => {
   const page = await readFile("src/renderer/components/WorkspacePages.tsx", "utf8");
   const workbench = page.match(/export function WorkbenchPage[\s\S]*?export interface ActivityPageProps/)?.[0] ?? "";
   assert.match(page, /项目目录/);
   assert.match(page, /选择项目目录/);
   assert.match(page, /监听主机/);
   assert.match(page, /监听端口/);
-  assert.match(page, /超时时间（毫秒）/);
+  assert.match(page, /超时时间 <small>MS<\/small>/);
   assert.match(page, /onChange/);
-  assert.match(page, /lf-project-bar/);
-  assert.match(page, /proxy-instance-overview-field/);
-  assert.match(page, /proxy-instance-overview-fields/);
-  assert.ok(page.indexOf("lf-workbench-config") < page.indexOf("lf-forwarding-settings"));
-  assert.ok(page.indexOf("lf-forwarding-settings") < page.indexOf("lf-metrics"));
+  assert.match(page, /lf-workbench-project-input-shell/);
+  assert.match(workbench, /lf-workbench-stat/);
+  assert.match(workbench, /lf-workbench-stats-toggle/);
+  assert.ok(workbench.indexOf("lf-workbench-project-panel") < workbench.indexOf("lf-address-panel"));
+  assert.ok(workbench.indexOf("lf-address-panel") < workbench.indexOf("lf-workbench-config"));
+  assert.ok(workbench.indexOf("lf-workbench-config") < workbench.indexOf("lf-workbench-stats"));
+  assert.ok(workbench.indexOf("lf-workbench-stats") < workbench.indexOf("lf-workbench-activity-panel"));
+  assert.doesNotMatch(workbench, /lf-workbench-env-panel|环境代理/);
   assert.doesNotMatch(page, /当前环境配置|Environment details/);
-  assert.doesNotMatch(workbench, /未配置|已启用/);
+  assert.doesNotMatch(workbench, /未配置|最近请求|lf-address-side|lf-address-state/);
 });
 
 test("workbench proxy toggle reflects the selected proxy runtime state", async () => {
   const proxyToggleActionForState = await loadProxyToggleActionForState();
 
   assert.deepEqual(proxyToggleActionForState("running"), { label: "停止代理", icon: "stop", busy: false, active: true });
-  assert.deepEqual(proxyToggleActionForState("stopped"), { label: "打开代理", icon: "play", busy: false, active: false });
-  assert.deepEqual(proxyToggleActionForState("error"), { label: "打开代理", icon: "play", busy: false, active: false });
+  assert.deepEqual(proxyToggleActionForState("stopped"), { label: "启动代理", icon: "play", busy: false, active: false });
+  assert.deepEqual(proxyToggleActionForState("error"), { label: "启动代理", icon: "play", busy: false, active: false });
   assert.deepEqual(proxyToggleActionForState("starting"), { label: "启动中…", icon: "refresh", busy: true, active: false });
   assert.deepEqual(proxyToggleActionForState("stopping"), { label: "停止中…", icon: "refresh", busy: true, active: true });
+});
+
+test("workbench activity tones distinguish failures, warnings, and completed events", async () => {
+  const activityTone = await loadActivityTone();
+  const entry = (overrides: Partial<LogEntry>): LogEntry => ({
+    timestamp: "2026-12-23T00:00:00.000Z",
+    level: "info",
+    message: "普通事件",
+    ...overrides,
+  });
+
+  assert.equal(activityTone(entry({ level: "error" })), "error");
+  assert.equal(activityTone(entry({ statusCode: 400 })), "error");
+  assert.equal(activityTone(entry({ statusCode: 500 })), "error");
+  assert.equal(activityTone(entry({ level: "warn" })), "warn");
+  for (const message of ["登录成功", "保存成功", "连接成功", "已完成"]) {
+    assert.equal(activityTone(entry({ message })), "success", `${message} should use the success tone`);
+  }
+  assert.equal(activityTone(entry({ statusCode: 200 })), "info");
 });
 
 test("workbench header replaces send request with the selected proxy toggle", async () => {
   const pages = await readFile("src/renderer/components/WorkspacePages.tsx", "utf8");
   const workbench = pages.match(/export function WorkbenchPage[\s\S]*?export interface ActivityPageProps/)?.[0] ?? "";
+  const header = workbench.slice(workbench.indexOf("<WorkspacePageHeader"), workbench.indexOf('<section className="lf-panel lf-workbench-project-panel"'));
 
   assert.match(workbench, /proxyToggleActionForState\(selectedInstance\.status\.state\)/);
   assert.match(workbench, /onToggleInstance\(selectedInstance\)/);
   assert.match(workbench, /proxyAction\?\.label/);
+  assert.ok(header.indexOf("删除代理") < header.indexOf("新增代理"));
+  assert.ok(header.indexOf("新增代理") < header.indexOf("启动代理"));
+  assert.doesNotMatch(header, /打开日志|新增环境|未选择代理/);
   assert.doesNotMatch(workbench, /发送请求/);
 });
 
 test("workbench edits the proxy name in the page title", async () => {
-  const page = await readFile("src/renderer/components/WorkspacePages.tsx", "utf8");
+  const [page, styles] = await Promise.all([
+    readFile("src/renderer/components/WorkspacePages.tsx", "utf8"),
+    readFile("src/renderer/styles.css", "utf8"),
+  ]);
+  const workbench = page.match(/export function WorkbenchPage[\s\S]*?export interface ActivityPageProps/)?.[0] ?? "";
+  const pageHeader = page.match(/export function WorkspacePageHeader[\s\S]*?\n}/)?.[0] ?? "";
+
+  assert.match(pageHeader, /<div className="lf-page-title-line">\{leading\}<h1>\{title\}<\/h1>\{badge\}<\/div>/);
   assert.match(page, /aria-label="编辑代理名称"/);
   assert.match(page, /className="lf-page-title-input"/);
-  assert.match(page, /className="lf-page-title-context">当前代理/);
+  assert.match(workbench, /leading=\{selectedInstance \? <span className=\{`lf-status-dot \$\{toneForState\(selectedStatus\.state\)\}`\} role="status"/);
+  assert.match(workbench, /当前状态：\$\{instanceStatusLabel\(selectedStatus\.state\)\}/);
+  assert.doesNotMatch(workbench, /lf-status-badge|lf-page-title-hint|点击名称直接编辑|lf-live-pill/);
+  assert.doesNotMatch(page, /lf-page-title-context|>当前代理</);
+  assert.doesNotMatch(styles, /\.lf-page-title-context\s*\{/);
+  // 必须高于全局 `.app-shell input` 的优先级，否则 21px 会被统一表单字号覆盖。
+  assert.match(styles, /\.lf-page-head \.lf-page-title-input\s*\{[^}]*font-size:\s*21px/);
+  assert.match(styles, /\.lf-page-title-line\s*\{[^}]*gap:\s*9px/);
+  assert.match(styles, /\.lf-page-title-line > \.lf-status-dot\s*\{[^}]*flex:\s*0 0 auto/);
+  assert.doesNotMatch(styles, /\.lf-page-title-hint\s*\{/);
   assert.match(page, /const commitName = async \(\) =>/);
-  assert.ok(page.indexOf("编辑代理名称") < page.indexOf("lf-workbench-config"));
+  assert.ok(page.indexOf("编辑代理名称") < page.indexOf("lf-workbench-project-panel"));
   assert.doesNotMatch(page, /proxy-instance-overview-heading|>停止代理<|>启动代理</);
 });
 
@@ -133,11 +178,15 @@ test("workbench keeps project and listener settings editable while the proxy is 
   assert.notEqual(workbench, "");
   assert.doesNotMatch(workbench, /configLocked|notifyConfigLocked|请先停止代理/);
   assert.match(workbench, /aria-label="项目目录"[\s\S]*?onBlur=\{\(\) => \{ void saveProjectDirectory\(\); \}\}/);
-  assert.match(workbench, /<button className="lf-btn small" type="button" title="选择项目目录；运行中修改会自动重启当前代理"/);
+  assert.match(workbench, /className="lf-btn primary lf-workbench-project-select"[\s\S]*?title="选择项目目录；运行中修改会自动重启当前代理"/);
   assert.match(workbench, /aria-label="监听主机"[\s\S]*?onBlur=\{\(\) => \{ void saveServerPatch\(\{ bindHost: bindHostDraft \}\); \}\}/);
   assert.match(workbench, /aria-label="监听端口"[\s\S]*?onBlur=\{\(\) => \{ void saveServerPatch\(\{ port: Number\(portDraft\) \}\); \}\}/);
   assert.match(workbench, /aria-label="超时时间"[\s\S]*?onBlur=\{\(\) => \{ void saveServerPatch\(\{ timeoutMs: Number\(timeoutDraft\) \}\); \}\}/);
+  assert.match(workbench, /超时时间 <small>MS<\/small>/);
+  assert.match(workbench, /当前 \{config\.server\.timeoutMs \/ 1000\} 秒/);
   assert.match(page, /失焦自动保存，运行中修改会自动重启当前代理/);
+  assert.doesNotMatch(workbench, /lf-workbench-save-pill/);
+  assert.equal((workbench.match(/失焦自动保存/g) ?? []).length, 1);
 });
 
 test("settings pages are grouped in the redesign and legacy import is removed", async () => {
@@ -202,7 +251,7 @@ test("titlebar environment list keeps port-only labels and inline runtime toggle
   assert.match(styles, /\.lf-env-toggle\s*\{[^}]*width:\s*28px/);
 });
 
-test("workbench proxy list reuses the runtime toggle, removes the status column, and supports deletion", async () => {
+test("titlebar keeps proxy icon toggles while workbench header confirms proxy deletion", async () => {
   const [pages, chrome, styles] = await Promise.all([
     readFile("src/renderer/components/WorkspacePages.tsx", "utf8"),
     readFile("src/renderer/components/WorkspaceChrome.tsx", "utf8"),
@@ -212,28 +261,16 @@ test("workbench proxy list reuses the runtime toggle, removes the status column,
 
   assert.match(chrome, /export function InstanceToggleButton/);
   assert.match(chrome, /event\.stopPropagation\(\); onToggle\(instance\);/);
-  assert.match(workbench, /orderProxyInstancesForDisplay\(instances, instances\.map\(\(instance\) => instance\.id\)\)/);
-  assert.match(workbench, /filteredInstances\.map/);
-  assert.match(workbench, /<th className="lf-wb-port">端口<\/th>/);
-  assert.match(workbench, /<td className="lf-cell-mono lf-wb-port">:\{instance\.port\}<\/td>/);
-  assert.doesNotMatch(workbench, /<td className="lf-cell-mono lf-wb-port">\{instance\.bindHost\}/);
-  assert.doesNotMatch(workbench, /lf-wb-col-status|lf-wb-status|>状态<\/th>/);
-  assert.match(workbench, /<th className="lf-wb-actions">操作<\/th>/);
-  assert.match(workbench, /<td className="lf-cell-actions" onClick=\{\(event\) => event\.stopPropagation\(\)\}><div className="lf-row-actions"><InstanceToggleButton instance=\{instance\} onToggle=\{onToggleInstance\} \/><button className="lf-mini-action danger"[^>]*title="删除代理"/);
-  assert.match(workbench, /<colgroup><col className="lf-wb-col-env" \/><col className="lf-wb-col-port" \/><col className="lf-wb-col-upstream" \/><col className="lf-wb-col-requests" \/><col className="lf-wb-col-login" \/><col className="lf-wb-col-actions" \/><\/colgroup>/);
-  assert.match(workbench, /<th className="lf-wb-requests">请求<\/th>/);
-  assert.match(styles, /\.lf-workbench-table \.lf-wb-col-env\s*\{[^}]*width:\s*23%/);
-  assert.match(styles, /\.lf-workbench-table \.lf-wb-col-port\s*\{[^}]*width:\s*60px/);
-  assert.match(styles, /\.lf-workbench-table \.lf-wb-col-requests\s*\{[^}]*width:\s*56px/);
-  assert.match(styles, /\.lf-workbench-table \.lf-wb-col-login\s*\{[^}]*width:\s*56px/);
-  assert.match(styles, /\.lf-workbench-table \.lf-wb-col-actions\s*\{[^}]*width:\s*82px/);
-  assert.match(styles, /\.lf-workbench-table th\.lf-wb-port,[\s\S]*?\.lf-workbench-table td\.lf-wb-port[\s\S]*?text-align:\s*center/);
-  assert.match(styles, /\.lf-workbench-table th\.lf-wb-actions,[\s\S]*?\.lf-workbench-table td\.lf-cell-actions\s*\{[^}]*text-align:\s*right/);
-  assert.match(styles, /\.lf-workbench-table\s*\{[^}]*table-layout:\s*fixed/);
-  assert.match(styles, /\.lf-workbench-table-wrap\s*\{[^}]*overflow-x:\s*clip/);
+  assert.doesNotMatch(workbench, /InstanceToggleButton|lf-workbench-env-panel|lf-workbench-table|orderedInstances|lf-mini-action/);
+  assert.match(workbench, /<WorkspaceIcon name="trash" className="lf-icon lf-icon-sm" \/>删除代理/);
+  assert.match(workbench, /<WorkspaceIcon name="database" className="lf-icon lf-icon-sm" \/>新增代理/);
+  assert.match(workbench, /window\.confirm\(`确定删除代理“\$\{selectedInstance\.name\}”吗？`\)/);
+  assert.match(workbench, /onDelete\(selectedInstance\.id\)/);
+  assert.doesNotMatch(styles, /lf-workbench-env-panel|lf-workbench-table|lf-wb-col-|lf-wb-current-tag|lf-workbench-env-title|lf-workbench-state|lf-cell-env/);
+  assert.match(styles, /\.lf-mini-action\s*\{[^}]*place-items:\s*center[^}]*padding:\s*0[^}]*line-height:\s*0/);
 });
 
-test("titlebar and workbench sort active proxy instances first", async () => {
+test("titlebar sorts active proxy instances first", async () => {
   const [pages, chrome] = await Promise.all([
     readFile("src/renderer/components/WorkspacePages.tsx", "utf8"),
     readFile("src/renderer/components/WorkspaceChrome.tsx", "utf8"),
@@ -242,23 +279,21 @@ test("titlebar and workbench sort active proxy instances first", async () => {
   assert.match(chrome, /import \{ orderProxyInstancesForDisplay \} from "\.\/ProxyInstanceSidebar"/);
   assert.match(chrome, /const orderedInstances = useMemo\(\s*\(\) => orderProxyInstancesForDisplay\(instances, instances\.map\(\(instance\) => instance\.id\)\),\s*\[instances\],\s*\)/);
   assert.match(chrome, /<div className="lf-env-list"[\s\S]*?\{orderedInstances\.map\(\(instance\) =>/);
-  assert.match(pages, /export function WorkbenchPage[\s\S]*?const orderedInstances = useMemo\(\(\) => orderProxyInstancesForDisplay\(instances, instances\.map\(\(instance\) => instance\.id\)\), \[instances\]\);/);
-  assert.match(pages, /const filteredInstances = useMemo\(\(\) => orderedInstances\.filter\(\(instance\) =>/);
+  assert.doesNotMatch(pages, /orderProxyInstancesForDisplay|orderedInstances|filteredInstances|instanceQuery|instanceFilter|lf-workbench-table-toolbar/);
 });
 
-test("workbench proxy table selects from the row and keeps actions separate", async () => {
+test("workbench omits the proxy table and row-level selection actions", async () => {
   const [pages, styles] = await Promise.all([
     readFile("src/renderer/components/WorkspacePages.tsx", "utf8"),
     readFile("src/renderer/styles.css", "utf8"),
   ]);
   const workbench = pages.match(/export function WorkbenchPage[\s\S]*?export interface ActivityPageProps/)?.[0] ?? "";
 
-  assert.match(workbench, /<tr className=\{instance\.selected \? "selected" : ""\} key=\{instance\.id\} onClick=\{\(\) => onSelectInstance\(instance\.id\)\}>/);
-  assert.match(workbench, /<InstanceToggleButton instance=\{instance\} onToggle=\{onToggleInstance\} \/>/);
-  assert.match(workbench, /<td className="lf-cell-actions" onClick=\{\(event\) => event\.stopPropagation\(\)\}>/);
+  assert.doesNotMatch(workbench, /<table|<tbody|<tr|<td|lf-data-table|lf-simple-table-panel|lf-workbench-env-panel|lf-workbench-table|lf-wb-|onSelectInstance|InstanceToggleButton|lf-mini-action|环境代理/);
+  assert.doesNotMatch(workbench, /lf-workbench-row-action|lf-workbench-more|lf-workbench-row-menu/);
   assert.doesNotMatch(workbench, />设为当前</);
   assert.doesNotMatch(workbench, /instance\.status\.state === "running" \? "停止" : "启动"/);
-  assert.match(styles, /\.lf-row-actions \.lf-env-toggle\s*\{[^}]*margin-right:\s*0/);
+  assert.doesNotMatch(styles, /lf-workbench-table|lf-workbench-env-panel|lf-wb-col-|lf-wb-current-tag|lf-workbench-env-title|lf-workbench-state|lf-cell-env/);
 });
 
 test("titlebar brand shows the Chinese product label with the runtime version", async () => {

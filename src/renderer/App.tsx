@@ -777,7 +777,7 @@ function AppContent() {
       <div className={`lf-workspace ${dockOpen ? "dock-open" : ""}`}>
         <main className="lf-main">
           <PagePane active={route === "workbench"}>
-            <WorkbenchPage instances={instances} selectedInstance={selectedInstance} status={status} config={config} loginCache={loginCache} logs={logs} active={route === "workbench"} bulkBusy={bulkRuntimeAction !== undefined} onNavigate={navigate} onSelectInstance={(id) => { void selectProxyInstance(id); }} onToggleInstance={(instance) => { void toggleProxyInstance(instance); }} onCreate={() => { void createProxyInstance(); }} onDuplicate={() => { void duplicateProxyInstance(); }} onDelete={(id) => { void deleteProxyInstance(id); }} onStartAll={() => { void startAll(); }} onStopAll={() => { void stopAll(); }} onOpenDock={() => setDockOpen(true)} onChange={save} onChooseProjectDirectory={chooseProjectDirectory} onRename={renameProxyInstance} />
+            <WorkbenchPage instances={instances} selectedInstance={selectedInstance} status={status} config={config} loginCache={loginCache} logs={logs} active={route === "workbench"} onNavigate={navigate} onToggleInstance={(instance) => { void toggleProxyInstance(instance); }} onCreate={() => { void createProxyInstance(); }} onDelete={(id) => { void deleteProxyInstance(id); }} onChange={save} onChooseProjectDirectory={chooseProjectDirectory} onRename={renameProxyInstance} />
           </PagePane>
 
           <PagePane active={route === "activity"}>
@@ -809,7 +809,7 @@ function AppContent() {
 
           <PagePane active={route === "json"}>
             <section className="lf-view-body">
-              <WorkspacePageHeader eyebrow="Runtime · JSON" title="JSON 可视化" description="查看接口应答的层级结构；活动、日志和请求调试中的 JSON 可直接回填到这里。" />
+              <WorkspacePageHeader eyebrow="Runtime · JSON" title="JSON 可视化" description="查看接口应答的层级结构；日志和请求调试中的 JSON 可直接回填到这里。" />
               <KeepAlivePane active={route === "json"}><JsonPreviewPage prefillText={jsonPrefill} onPrefillApplied={() => setJsonPrefill(undefined)} /></KeepAlivePane>
             </section>
           </PagePane>

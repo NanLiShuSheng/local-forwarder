@@ -27,9 +27,8 @@ const LOG_FILTERS: Array<{ value: LogFilter; label: string }> = [
   { value: "error", label: "错误" },
 ];
 
-interface LocalServerAccessUrl extends LocalServerLanAddress {
-  url: string;
-  scopeLabel: string;
+interface LocalServerAccessAddress extends LocalServerLanAddress {
+  endpoint: string;
 }
 
 function formatClock(value: string): string {
@@ -138,7 +137,7 @@ export function LocalServicePage({ config, active, onSave, onFillJson, onQuickMo
   const running = server?.state === "running";
   const connections = server?.connections ?? [];
   const logs = server?.logs ?? [];
-  const accessUrls = useMemo<LocalServerAccessUrl[]>(() => {
+  const accessAddresses = useMemo<LocalServerAccessAddress[]>(() => {
     const port = server?.port ?? 7778;
     const interfaces = server?.lanInterfaces ?? (server?.lanAddresses ?? []).map((address) => ({
       address,
@@ -147,8 +146,7 @@ export function LocalServicePage({ config, active, onSave, onFillJson, onQuickMo
     }));
     return interfaces.map((entry) => ({
       ...entry,
-      url: `http://${entry.address}:${port}/DownLoad/`,
-      scopeLabel: entry.scope === "wifi" ? "WiFi 网卡" : "本地网卡",
+      endpoint: `${entry.address}:${port}`,
     }));
   }, [server?.lanAddresses, server?.lanInterfaces, server?.port]);
   const activityLogs = useMemo(() => logs.slice().reverse().map(localServerLogToActivityEntry), [logs]);
@@ -321,10 +319,10 @@ export function LocalServicePage({ config, active, onSave, onFillJson, onQuickMo
     }
   };
 
-  const copyAddress = async (value: string, scopeLabel: string): Promise<void> => {
+  const copyAddress = async (value: string): Promise<void> => {
     try {
       await navigator.clipboard.writeText(value);
-      notify({ kind: "success", message: `${scopeLabel}地址已复制` });
+      notify({ kind: "success", message: "局域网地址已复制" });
     } catch (cause) {
       notifyError(cause, "复制局域网地址失败");
     }
@@ -376,13 +374,11 @@ export function LocalServicePage({ config, active, onSave, onFillJson, onQuickMo
       <div className="local-server-config-note"><span className="lf-status-dot running" /><span>修改配置后会自动保存；服务运行中会自动重启，手机连接会短暂中断。</span></div>
       <div className="local-server-lan-row">
         <span>局域网地址</span>
-        {accessUrls.length === 0
+        {accessAddresses.length === 0
           ? <small>未检测到局域网 IPv4 地址；请确认电脑已连接 WiFi。</small>
-          : accessUrls.map((entry) => <div className={`local-server-lan-address ${entry.scope}`} key={entry.url} title={`${entry.scopeLabel}${entry.interfaceName === "" ? "" : ` · ${entry.interfaceName}`}：${entry.url}`}>
-            <span className={`local-server-lan-badge ${entry.scope}`}>{entry.scopeLabel}</span>
-            <code title={entry.url}>{entry.url}</code>
-            {entry.interfaceName === "" ? null : <small>{entry.interfaceName}</small>}
-            <button type="button" className="lf-text-button" onClick={() => void copyAddress(entry.url, entry.scopeLabel)}>复制</button>
+          : accessAddresses.map((entry) => <div className="local-server-lan-address" key={entry.endpoint}>
+            <code title={entry.endpoint}>{entry.endpoint}</code>
+            <button type="button" className="lf-text-button" onClick={() => void copyAddress(entry.endpoint)}>复制</button>
           </div>)}
       </div>
     </section>
@@ -407,7 +403,7 @@ export function LocalServicePage({ config, active, onSave, onFillJson, onQuickMo
 
     <section className="lf-panel lf-simple-table-panel local-server-logs-panel">
       <div className="local-server-panel-head">
-        <div><h2>请求日志 <span className="local-server-live"><i />实时</span></h2><p>与活动页一致：一条记录同时包含请求参数和应答数据；命中 Mock 时会标记 MOCK。</p></div>
+        <div><h2>请求日志 <span className="local-server-live"><i />实时</span></h2><p>与日志页一致：一条记录同时包含请求参数和应答数据；命中 Mock 时会标记 MOCK。</p></div>
         <button type="button" className="lf-text-button" disabled={busy !== undefined || logs.length === 0} onClick={() => void clearLogs()}>清空</button>
       </div>
       <div className="lf-simple-toolbar">

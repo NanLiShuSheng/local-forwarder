@@ -12,9 +12,10 @@ import { classifyLocalServerLanScope, LocalServer } from "../../../src/core/loca
 import { LocalService } from "../../../src/core/local-service/local-service";
 import { decodeTztBody, encodeTztBody } from "../../../src/core/local-service/tzt-payload";
 import { createTztCodec } from "../../../src/core/tcp/tzt-codec";
-import type { MockRule } from "../../../src/shared/contracts";
+import type { LocalServerLogEntry, MockRule } from "../../../src/shared/contracts";
 
 const codec = createTztCodec();
+const NATIVE_LOG_FILTER_ACTIONS: readonly string[] = ["42004", "20250", "20251", "254"];
 
 after(async () => {
   await codec.close?.();
@@ -121,6 +122,64 @@ function mobileTztFrame(options: {
   return frame;
 }
 
+/** 解码 DD07/E007 请求 Body，测试上游据此生成与请求一一对应的应答。 */
+function decodeMobileTztRequest(frame: Buffer): Record<string, string> {
+  const dataLength = frame.readUInt16LE(10);
+  const fields = decodeTztBody(frame.subarray(18 + dataLength), "request");
+  assert.ok(fields !== undefined);
+  return fields.values;
+}
+
+/** 构造无 Reqno 的移动端业务应答，用于验证 Action 兜底与不同 Action 隔离。 */
+function mobileResponseFrame(options: {
+  action: number;
+  values: Record<string, string>;
+  data?: string;
+  magic?: "DD07" | "E007";
+}): Buffer {
+  return mobileTztFrame({
+    action: options.action,
+    reqNo: "",
+    data: options.data ?? "response",
+    body: encodeTztBody(options.values, "response"),
+    ...(options.magic === undefined ? {} : { magic: options.magic }),
+  });
+}
+
+/** 测试上游按 TCP 帧头长度收集指定数量的完整 TZT 帧。 */
+function readTztFrames(socket: net.Socket, expectedCount: number): Promise<Buffer[]> {
+  return new Promise((resolve, reject) => {
+    let buffered = Buffer.alloc(0);
+    const frames: Buffer[] = [];
+    function onData(chunk: Buffer): void {
+      buffered = Buffer.concat([buffered, chunk]);
+      while (buffered.length >= 6) {
+        const frameLength = 6 + buffered.readUInt32LE(2);
+        if (buffered.length < frameLength) return;
+        frames.push(Buffer.from(buffered.subarray(0, frameLength)));
+        buffered = buffered.subarray(frameLength);
+        if (frames.length === expectedCount) {
+          socket.off("data", onData);
+          socket.off("error", onError);
+          resolve(frames);
+          return;
+        }
+      }
+    }
+    function onError(error: Error): void {
+      socket.off("data", onData);
+      reject(error);
+    }
+    socket.on("data", onData);
+    socket.once("error", onError);
+  });
+}
+
+/** 统一读取本地服务器日志中的 JSON 字段。 */
+function logJson(entry: LocalServerLogEntry): Record<string, unknown> {
+  return JSON.parse(entry.json ?? "{}") as Record<string, unknown>;
+}
+
 async function createFixture(directory: string): Promise<Fixture> {
   const pair = crypto.generateKeyPairSync("rsa", {
     modulusLength: 1024,
@@ -206,9 +265,15 @@ test("local server serves download bytes, handles local actions, and forwards de
     assert.equal(captured[0]?.query.Action, "44050");
     assert.equal(captured[0]?.query["5"], "s3cret");
 
+    for (const action of NATIVE_LOG_FILTER_ACTIONS) {
+      const response = await request(started.port, "POST", `/reqxml?Action=${action}`);
+      assert.equal(response.statusCode, 200);
+    }
+
     const logged = server.status();
     assert.ok(logged.logs.some((entry) => entry.kind === "request" && entry.requestPath === "/DownLoad/app.js.d" && entry.statusCode === 200));
     assert.ok(logged.logs.every((entry) => entry.kind === "request"));
+    assert.equal(logged.logs.some((entry) => entry.action !== undefined && NATIVE_LOG_FILTER_ACTIONS.includes(entry.action)), false);
     assert.equal(server.clearLogs().logs.length, 0);
 
     const stopped = await server.stop();
@@ -299,6 +364,104 @@ test("local server answers matching HTTP requests from mock rules and applies ru
     assert.equal(captured[0]?.query.Action, "44051");
   } finally {
     await server?.stop().catch(() => undefined);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+/**
+ * 手机业务请求走 DD07/E007 或 B707 二进制帧，而不是 HTTP；
+ * Mock 必须在这条链路上直接应答，且帧头 Action 应覆盖 Body 中伪造的 Action。
+ */
+test("local server answers TZT business frames from mock rules without upstream forwarding", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "local-forwarder-local-server-tzt-mock-"));
+  const received: Buffer[] = [];
+  const upstream = net.createServer((socket) => {
+    socket.on("data", (chunk: Buffer) => received.push(chunk));
+    socket.on("error", () => undefined);
+  });
+  try {
+    const fixture = await createFixture(directory);
+    await new Promise<void>((resolve, reject) => {
+      upstream.once("error", reject);
+      upstream.listen(0, "127.0.0.1", () => resolve());
+    });
+    const upstreamAddress = upstream.address();
+    assert.ok(upstreamAddress !== null && typeof upstreamAddress !== "string");
+    const localService = new LocalService(
+      { enabled: true, encryptionDirectory: fixture.encryptionDirectory, routeAddress: `127.0.0.1:${upstreamAddress.port}` },
+      { configDirectory: fixture.configDirectory },
+    );
+    const czjcData = JSON.stringify({ code: "000000", count: "1" });
+    const mockRule: MockRule = {
+      id: "tzt-mock",
+      name: "TZT Mock 57969",
+      enabled: true,
+      method: "POST",
+      match: "/reqxml",
+      reqxmlAction: "57969",
+      status: 200,
+      delayMs: 0,
+      headers: {},
+      body: JSON.stringify({ ACTION: "57969", ERRORNO: "1", ERRORMESSAGE: "操作成功", CZJCNEWDATA: czjcData }),
+    };
+    const server = new LocalServer({ localService, bindHost: "127.0.0.1", port: 0, mockRules: [mockRule] });
+    try {
+      const started = await server.start();
+      const socket = await connect(started.port);
+
+      const mobileRequest = mobileTztFrame({
+        action: 57969,
+        reqNo: "9",
+        body: encodeTztBody({
+          ReqTag: "4774395456=9=2=0.2.4507053312=818488010513.985",
+          Action: "9999",
+          ServiceId: "esb.wwygt.zhgl.khmmczjcnew",
+        }, "request"),
+      });
+      const mobileResponsePromise = readTztFrame(socket);
+      socket.write(mobileRequest);
+      const mobileFields = decodeMobileTztFrame(await mobileResponsePromise);
+      assert.equal(mobileFields.Action, "57969");
+      assert.equal(mobileFields.Reqno, "9");
+      assert.equal(mobileFields.ErrorNo, "1");
+      assert.equal(mobileFields.ErrorMessage, "操作成功");
+      assert.equal(mobileFields.CZJCNEWDATA, czjcData);
+      assert.equal("ACTION" in mobileFields, false);
+
+      const mockLog = await waitFor(() => server.status().logs.find((entry) =>
+        entry.kind === "request" && entry.mock === true && entry.responseData !== undefined), 5_000);
+      assert.equal(mockLog.mockRuleId, "tzt-mock");
+      assert.match(mockLog.message, /Action=57969/);
+      assert.match(mockLog.requestParams ?? "", /ServiceId=esb\.wwygt\.zhgl\.khmmczjcnew/);
+      const mockLogJson = JSON.parse(mockLog.json ?? "{}") as Record<string, unknown>;
+      assert.equal(mockLogJson.mock, true);
+      assert.equal((mockLogJson.response as Record<string, unknown>).ErrorNo, "1");
+
+      server.setMockRules([{
+        ...mockRule,
+        id: "tzt-mock-v2",
+        name: "TZT Mock 57969 v2",
+        body: JSON.stringify({ ACTION: "57969", ERRORNO: "2", ERRORMESSAGE: "备选应答" }),
+      }]);
+      const b707Request = Buffer.from(await codec.encode({ Action: "57969", Reqno: "11", ServiceId: "esb.wwygt.zhgl.khmmczjcnew" }, 11));
+      const b707ResponsePromise = readTztFrame(socket);
+      socket.write(b707Request);
+      const b707Response = await b707ResponsePromise;
+      assert.equal(b707Response.subarray(0, 2).toString("hex"), "b707");
+      const b707Fields = await codec.decode(b707Response);
+      assert.equal(b707Fields.Action, "57969");
+      assert.equal(b707Fields.Reqno, "11");
+      assert.equal(b707Fields.ErrorNo, "2");
+      assert.equal(b707Fields.ErrorMessage, "备选应答");
+
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(received.length, 0);
+      socket.destroy();
+    } finally {
+      await server.stop();
+    }
+  } finally {
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
     await rm(directory, { recursive: true, force: true });
   }
 });
@@ -518,12 +681,17 @@ test("local server merges matched TZT responses into requests and keeps unmatche
     data: "4774395456=1000=2=0.2.4507053312=818488010513.985",
     body: encodeTztBody({ Action: "255", Reqno: "1000", ErrorNo: "0", BinData: "aGVsbG8=" }, "response"),
   });
+  const nativeResponses = NATIVE_LOG_FILTER_ACTIONS.map((action, index) => mobileTztFrame({
+    action: Number(action),
+    reqNo: String(1001 + index),
+    body: encodeTztBody({ Action: action, Reqno: String(1001 + index), ErrorNo: "0" }, "response"),
+  }));
   const upstream = net.createServer((socket) => {
     let replied = false;
     socket.on("data", () => {
       if (replied) return;
       replied = true;
-      socket.write(Buffer.concat([matchedResponse, unmatchedResponse, fileDownloadResponse]));
+      socket.write(Buffer.concat([matchedResponse, unmatchedResponse, fileDownloadResponse, ...nativeResponses]));
     });
     socket.on("error", () => undefined);
   });
@@ -579,7 +747,518 @@ test("local server merges matched TZT responses into requests and keeps unmatche
       assert.equal("request" in unmatchedJson, false);
       assert.deepEqual(unmatchedJson.response, { Action: "49000", Reqno: "999", ErrorNo: "0", Grid: "c|d" });
       assert.equal(logs.responses.some((entry) => (JSON.parse(entry.json ?? "{}") as Record<string, unknown>).Action === "255"), false);
+      assert.equal(server.status().logs.some((entry) => entry.action !== undefined && NATIVE_LOG_FILTER_ACTIONS.includes(entry.action)), false);
       socket.destroy();
+    } finally {
+      await server.stop();
+    }
+  } finally {
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("local server merges fast B707 responses after asynchronous request decoding", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "local-forwarder-local-server-tzt-b707-fast-response-"));
+  const received: Buffer[] = [];
+  const delayedCodec = {
+    ...codec,
+    decode: async (frame: Uint8Array) => {
+      const decoded = await codec.decode(frame);
+      if (decoded.Action === "49010" && decoded.ErrorNo === undefined) {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      }
+      return decoded;
+    },
+  };
+  const upstream = net.createServer((socket) => {
+    socket.on("error", () => undefined);
+    void (async () => {
+      try {
+        const [requestFrame] = await readTztFrames(socket, 1);
+        assert.ok(requestFrame);
+        received.push(requestFrame);
+        const response = Buffer.from(await codec.encode({
+          Action: "49010",
+          Reqno: "31",
+          ErrorNo: "0",
+          Result: "fast",
+        }, 31));
+        socket.write(response);
+      } catch {
+        // 测试断言失败时连接会被关闭，由日志等待超时给出明确失败。
+      }
+    })();
+  });
+  try {
+    const fixture = await createFixture(directory);
+    await new Promise<void>((resolve, reject) => {
+      upstream.once("error", reject);
+      upstream.listen(0, "127.0.0.1", () => resolve());
+    });
+    const upstreamAddress = upstream.address();
+    assert.ok(upstreamAddress !== null && typeof upstreamAddress !== "string");
+    const localService = new LocalService(
+      { enabled: true, encryptionDirectory: fixture.encryptionDirectory, routeAddress: `127.0.0.1:${upstreamAddress.port}` },
+      { configDirectory: fixture.configDirectory },
+    );
+    const server = new LocalServer({
+      localService,
+      bindHost: "127.0.0.1",
+      port: 0,
+      tztCodec: delayedCodec,
+    });
+    try {
+      const started = await server.start();
+      const socket = await connect(started.port);
+      const request = Buffer.from(await codec.encode({ Action: "49010", Reqno: "31", foo: "bar" }, 31));
+      const responsePromise = readTztFrame(socket);
+      socket.write(request);
+      const response = await responsePromise;
+      const responseFields = await codec.decode(response);
+      assert.equal(responseFields.ErrorNo, "0");
+      assert.equal(responseFields.Result, "fast");
+
+      const logs = await waitFor(() => {
+        const entries = server.status().logs.filter((entry) => entry.protocol === "tcp");
+        return entries.length === 1 && entries[0]?.responseData !== undefined ? entries : undefined;
+      }, 5_000);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const finalLogs = server.status().logs.filter((entry) => entry.protocol === "tcp");
+      assert.equal(finalLogs.length, 1);
+      assert.equal(finalLogs[0]?.kind, "request");
+      assert.ok(finalLogs[0]);
+      assert.equal(logs.length, 1);
+      const json = logJson(finalLogs[0]);
+      assert.equal(json.type, "exchange");
+      assert.equal(json.Action, "49010");
+      assert.equal(json.Reqno, "31");
+      assert.equal((json.request as Record<string, unknown>).foo, "bar");
+      assert.equal((json.response as Record<string, unknown>).Result, "fast");
+      assert.equal(finalLogs.some((entry) => entry.kind === "response"), false);
+      assert.equal(received.length, 1);
+      socket.destroy();
+    } finally {
+      await server.stop();
+    }
+  } finally {
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("local server normalizes a full ReqTag response Reqno before merging", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "local-forwarder-local-server-tzt-full-reqtag-"));
+  const fullReqTag = "4774395456=41=2=0.2.4507053312=818488010513.985";
+  const request = mobileTztFrame({
+    action: 49011,
+    reqNo: "41",
+    data: fullReqTag,
+    body: encodeTztBody({ ReqTag: fullReqTag, foo: "bar" }, "request"),
+  });
+  const reply = mobileTztFrame({
+    action: 49011,
+    reqNo: "41",
+    data: fullReqTag,
+    body: encodeTztBody({
+      Action: "49011",
+      Reqno: fullReqTag,
+      ErrorNo: "0",
+      Grid: "full-reqtag",
+    }, "response"),
+  });
+  const upstream = net.createServer((socket) => {
+    socket.on("error", () => undefined);
+    void readTztFrames(socket, 1).then(() => {
+      socket.write(reply);
+    }).catch(() => undefined);
+  });
+  try {
+    const fixture = await createFixture(directory);
+    await new Promise<void>((resolve, reject) => {
+      upstream.once("error", reject);
+      upstream.listen(0, "127.0.0.1", () => resolve());
+    });
+    const upstreamAddress = upstream.address();
+    assert.ok(upstreamAddress !== null && typeof upstreamAddress !== "string");
+    const localService = new LocalService(
+      { enabled: true, encryptionDirectory: fixture.encryptionDirectory, routeAddress: `127.0.0.1:${upstreamAddress.port}` },
+      { configDirectory: fixture.configDirectory },
+    );
+    const server = new LocalServer({ localService, bindHost: "127.0.0.1", port: 0 });
+    try {
+      const started = await server.start();
+      const socket = await connect(started.port);
+      const responsePromise = readTztFrame(socket);
+      socket.write(request);
+      await responsePromise;
+
+      const logs = await waitFor(() => {
+        const entries = server.status().logs.filter((entry) => entry.protocol === "tcp");
+        return entries.length === 1 && entries[0]?.responseData !== undefined ? entries : undefined;
+      }, 5_000);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(server.status().logs.filter((entry) => entry.protocol === "tcp").length, 1);
+      const log = logs[0];
+      assert.ok(log);
+      assert.match(log.message, /TZT 请求 · Action=49011 · Reqno=41/);
+      const json = logJson(log);
+      assert.equal(json.type, "exchange");
+      assert.equal(json.Reqno, "41");
+      assert.equal((json.request as Record<string, unknown>).Reqno, "41");
+      assert.equal((json.response as Record<string, unknown>).Reqno, fullReqTag);
+      assert.equal(JSON.parse(log.responseData ?? "{}").Reqno, fullReqTag);
+      socket.destroy();
+    } finally {
+      await server.stop();
+    }
+  } finally {
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("local server matches B707 responses by HandleSerialNo when Reqno is absent", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "local-forwarder-local-server-tzt-b707-serial-"));
+  const request = Buffer.from(await codec.encode({ Action: "49012", foo: "serial" }, 77));
+  const reply = Buffer.from(await codec.encode({
+    Action: "49012",
+    ErrorNo: "0",
+    Result: "by-serial",
+  }, 77));
+  const upstream = net.createServer((socket) => {
+    socket.on("error", () => undefined);
+    void readTztFrames(socket, 1).then(() => {
+      socket.write(reply);
+    }).catch(() => undefined);
+  });
+  try {
+    const fixture = await createFixture(directory);
+    await new Promise<void>((resolve, reject) => {
+      upstream.once("error", reject);
+      upstream.listen(0, "127.0.0.1", () => resolve());
+    });
+    const upstreamAddress = upstream.address();
+    assert.ok(upstreamAddress !== null && typeof upstreamAddress !== "string");
+    const localService = new LocalService(
+      { enabled: true, encryptionDirectory: fixture.encryptionDirectory, routeAddress: `127.0.0.1:${upstreamAddress.port}` },
+      { configDirectory: fixture.configDirectory },
+    );
+    const server = new LocalServer({ localService, bindHost: "127.0.0.1", port: 0 });
+    try {
+      const started = await server.start();
+      const socket = await connect(started.port);
+      const responsePromise = readTztFrame(socket);
+      socket.write(request);
+      await responsePromise;
+
+      const logs = await waitFor(() => {
+        const entries = server.status().logs.filter((entry) => entry.protocol === "tcp");
+        return entries.length === 1 && entries[0]?.responseData !== undefined ? entries : undefined;
+      }, 5_000);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(server.status().logs.filter((entry) => entry.protocol === "tcp").length, 1);
+      const log = logs[0];
+      assert.ok(log);
+      assert.equal(log.kind, "request");
+      const json = logJson(log);
+      assert.equal(json.type, "exchange");
+      assert.equal(json.Action, "49012");
+      assert.equal(json.Reqno, "77");
+      assert.equal((json.request as Record<string, unknown>).foo, "serial");
+      assert.equal((json.request as Record<string, unknown>).HandleSerialNo, "77");
+      assert.equal((json.response as Record<string, unknown>).Result, "by-serial");
+      socket.destroy();
+    } finally {
+      await server.stop();
+    }
+  } finally {
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("local server pairs same-Action TZT replies FIFO without Reqno and isolates other Actions", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "local-forwarder-local-server-tzt-action-fifo-"));
+  const requests = [
+    mobileTztFrame({
+      action: 49013,
+      reqNo: "",
+      data: "request-no-reqno",
+      body: encodeTztBody({ Action: "49013", foo: "first" }, "request"),
+    }),
+    mobileTztFrame({
+      action: 49013,
+      reqNo: "",
+      data: "request-no-reqno",
+      body: encodeTztBody({ Action: "49013", foo: "second" }, "request"),
+    }),
+    mobileTztFrame({
+      action: 49014,
+      reqNo: "",
+      data: "request-no-reqno",
+      body: encodeTztBody({ Action: "49014", foo: "third" }, "request"),
+    }),
+  ];
+  const unmatchedReply = mobileResponseFrame({
+    action: 49099,
+    values: { Action: "49099", ErrorNo: "0", Grid: "unmatched" },
+  });
+  const replies = [
+    mobileResponseFrame({ action: 49013, values: { Action: "49013", ErrorNo: "0", Grid: "first-reply" } }),
+    mobileResponseFrame({ action: 49013, values: { Action: "49013", ErrorNo: "0", Grid: "second-reply" } }),
+    mobileResponseFrame({ action: 49014, values: { Action: "49014", ErrorNo: "0", Grid: "third-reply" } }),
+  ];
+  const upstream = net.createServer((socket) => {
+    socket.on("error", () => undefined);
+    void readTztFrames(socket, requests.length).then(() => {
+      socket.write(Buffer.concat([unmatchedReply, ...replies]));
+    }).catch(() => undefined);
+  });
+  try {
+    const fixture = await createFixture(directory);
+    await new Promise<void>((resolve, reject) => {
+      upstream.once("error", reject);
+      upstream.listen(0, "127.0.0.1", () => resolve());
+    });
+    const upstreamAddress = upstream.address();
+    assert.ok(upstreamAddress !== null && typeof upstreamAddress !== "string");
+    const localService = new LocalService(
+      { enabled: true, encryptionDirectory: fixture.encryptionDirectory, routeAddress: `127.0.0.1:${upstreamAddress.port}` },
+      { configDirectory: fixture.configDirectory },
+    );
+    const server = new LocalServer({ localService, bindHost: "127.0.0.1", port: 0 });
+    try {
+      const started = await server.start();
+      const socket = await connect(started.port);
+      socket.write(Buffer.concat(requests));
+
+      const state = await waitFor(() => {
+        const requestLogs = server.status().logs.filter((entry) => entry.kind === "request" && entry.protocol === "tcp");
+        const responseLogs = server.status().logs.filter((entry) => entry.kind === "response" && entry.protocol === "tcp");
+        return requestLogs.length === 3
+          && requestLogs.every((entry) => entry.responseData !== undefined)
+          && responseLogs.length === 1
+          ? { requestLogs, responseLogs }
+          : undefined;
+      }, 5_000);
+      assert.deepEqual(
+        state.requestLogs.map((entry) => JSON.parse(entry.responseData ?? "{}").Grid),
+        ["first-reply", "second-reply", "third-reply"],
+      );
+      assert.equal(state.requestLogs.every((entry) => logJson(entry).type === "exchange"), true);
+      assert.equal(logJson(state.responseLogs[0] as LocalServerLogEntry).Action, "49099");
+      assert.equal(JSON.parse(state.responseLogs[0]?.responseData ?? "{}").Grid, "unmatched");
+      socket.destroy();
+    } finally {
+      await server.stop();
+    }
+  } finally {
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("local server keeps pending requests when a reply carries an unknown Reqno", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "local-forwarder-local-server-tzt-unknown-reqno-"));
+  const request = mobileTztFrame({
+    action: 49015,
+    reqNo: "",
+    data: "request-no-reqno",
+    body: encodeTztBody({ Action: "49015", foo: "pending" }, "request"),
+  });
+  const wrongReply = mobileResponseFrame({
+    action: 49015,
+    values: { Action: "49015", Reqno: "999", ErrorNo: "0", Grid: "wrong" },
+  });
+  const correctReply = mobileResponseFrame({
+    action: 49015,
+    values: { Action: "49015", ErrorNo: "0", Grid: "right" },
+  });
+  const upstream = net.createServer((socket) => {
+    socket.on("error", () => undefined);
+    void readTztFrames(socket, 1).then(() => {
+      socket.write(Buffer.concat([wrongReply, correctReply]));
+    }).catch(() => undefined);
+  });
+  try {
+    const fixture = await createFixture(directory);
+    await new Promise<void>((resolve, reject) => {
+      upstream.once("error", reject);
+      upstream.listen(0, "127.0.0.1", () => resolve());
+    });
+    const upstreamAddress = upstream.address();
+    assert.ok(upstreamAddress !== null && typeof upstreamAddress !== "string");
+    const localService = new LocalService(
+      { enabled: true, encryptionDirectory: fixture.encryptionDirectory, routeAddress: `127.0.0.1:${upstreamAddress.port}` },
+      { configDirectory: fixture.configDirectory },
+    );
+    const server = new LocalServer({ localService, bindHost: "127.0.0.1", port: 0 });
+    try {
+      const started = await server.start();
+      const socket = await connect(started.port);
+      socket.write(request);
+
+      const state = await waitFor(() => {
+        const requestLogs = server.status().logs.filter((entry) => entry.kind === "request" && entry.protocol === "tcp");
+        const responseLogs = server.status().logs.filter((entry) => entry.kind === "response" && entry.protocol === "tcp");
+        return requestLogs.length === 1
+          && requestLogs[0]?.responseData !== undefined
+          && responseLogs.length === 1
+          ? { requestLog: requestLogs[0], responseLog: responseLogs[0] }
+          : undefined;
+      }, 5_000);
+      assert.equal(JSON.parse(state.requestLog.responseData ?? "{}").Grid, "right");
+      assert.equal(logJson(state.requestLog).type, "exchange");
+      assert.equal(logJson(state.responseLog).Reqno, "999");
+      assert.equal(JSON.parse(state.responseLog.responseData ?? "{}").Grid, "wrong");
+      assert.equal(server.status().logs.length, 2);
+      socket.destroy();
+    } finally {
+      await server.stop();
+    }
+  } finally {
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("local server consumes duplicate Reqno requests in FIFO order", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "local-forwarder-local-server-tzt-duplicate-reqno-"));
+  const requests = [
+    mobileTztFrame({
+      action: 49016,
+      reqNo: "50",
+      body: encodeTztBody({ Action: "49016", Reqno: "50", foo: "first" }, "request"),
+    }),
+    mobileTztFrame({
+      action: 49016,
+      reqNo: "50",
+      body: encodeTztBody({ Action: "49016", Reqno: "50", foo: "second" }, "request"),
+    }),
+  ];
+  const replies = [
+    mobileResponseFrame({
+      action: 49016,
+      values: { Action: "49016", Reqno: "50", ErrorNo: "0", Grid: "first-reply" },
+    }),
+    mobileResponseFrame({
+      action: 49016,
+      values: { Action: "49016", Reqno: "50", ErrorNo: "0", Grid: "second-reply" },
+    }),
+  ];
+  const upstream = net.createServer((socket) => {
+    socket.on("error", () => undefined);
+    void readTztFrames(socket, requests.length).then(() => {
+      socket.write(Buffer.concat(replies));
+    }).catch(() => undefined);
+  });
+  try {
+    const fixture = await createFixture(directory);
+    await new Promise<void>((resolve, reject) => {
+      upstream.once("error", reject);
+      upstream.listen(0, "127.0.0.1", () => resolve());
+    });
+    const upstreamAddress = upstream.address();
+    assert.ok(upstreamAddress !== null && typeof upstreamAddress !== "string");
+    const localService = new LocalService(
+      { enabled: true, encryptionDirectory: fixture.encryptionDirectory, routeAddress: `127.0.0.1:${upstreamAddress.port}` },
+      { configDirectory: fixture.configDirectory },
+    );
+    const server = new LocalServer({ localService, bindHost: "127.0.0.1", port: 0 });
+    try {
+      const started = await server.start();
+      const socket = await connect(started.port);
+      socket.write(Buffer.concat(requests));
+
+      const requestLogs = await waitFor(() => {
+        const entries = server.status().logs.filter((entry) => entry.kind === "request" && entry.protocol === "tcp");
+        return entries.length === 2 && entries.every((entry) => entry.responseData !== undefined) ? entries : undefined;
+      }, 5_000);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.deepEqual(
+        requestLogs.map((entry) => JSON.parse(entry.responseData ?? "{}").Grid),
+        ["first-reply", "second-reply"],
+      );
+      assert.equal(requestLogs.every((entry) => logJson(entry).type === "exchange"), true);
+      assert.equal(server.status().logs.filter((entry) => entry.kind === "response" && entry.protocol === "tcp").length, 0);
+      socket.destroy();
+    } finally {
+      await server.stop();
+    }
+  } finally {
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("local server isolates pending TZT requests across concurrent sockets from the same IP", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "local-forwarder-local-server-tzt-socket-isolation-"));
+  const upstream = net.createServer((socket) => {
+    socket.on("error", () => undefined);
+    void (async () => {
+      try {
+        const [requestFrame] = await readTztFrames(socket, 1);
+        assert.ok(requestFrame);
+        const fields = decodeMobileTztRequest(requestFrame);
+        const label = fields.foo ?? "unknown";
+        if (label === "one") await new Promise((resolve) => setTimeout(resolve, 60));
+        socket.write(mobileResponseFrame({
+          action: 49017,
+          values: { Action: "49017", ErrorNo: "0", Grid: `reply-${label}` },
+        }));
+      } catch {
+        // 连接关闭时忽略，日志断言会验证最终配对结果。
+      }
+    })();
+  });
+  try {
+    const fixture = await createFixture(directory);
+    await new Promise<void>((resolve, reject) => {
+      upstream.once("error", reject);
+      upstream.listen(0, "127.0.0.1", () => resolve());
+    });
+    const upstreamAddress = upstream.address();
+    assert.ok(upstreamAddress !== null && typeof upstreamAddress !== "string");
+    const localService = new LocalService(
+      { enabled: true, encryptionDirectory: fixture.encryptionDirectory, routeAddress: `127.0.0.1:${upstreamAddress.port}` },
+      { configDirectory: fixture.configDirectory },
+    );
+    const server = new LocalServer({ localService, bindHost: "127.0.0.1", port: 0 });
+    try {
+      const started = await server.start();
+      const firstSocket = await connect(started.port);
+      const secondSocket = await connect(started.port);
+      firstSocket.write(mobileTztFrame({
+        action: 49017,
+        reqNo: "",
+        data: "request-no-reqno",
+        body: encodeTztBody({ Action: "49017", foo: "one" }, "request"),
+      }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      secondSocket.write(mobileTztFrame({
+        action: 49017,
+        reqNo: "",
+        data: "request-no-reqno",
+        body: encodeTztBody({ Action: "49017", foo: "two" }, "request"),
+      }));
+
+      const requestLogs = await waitFor(() => {
+        const entries = server.status().logs.filter((entry) => entry.kind === "request" && entry.protocol === "tcp");
+        return entries.length === 2 && entries.every((entry) => entry.responseData !== undefined) ? entries : undefined;
+      }, 5_000);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(requestLogs[0]?.connectionId, requestLogs[1]?.connectionId);
+      assert.equal(server.status().logs.filter((entry) => entry.kind === "response" && entry.protocol === "tcp").length, 0);
+      for (const entry of requestLogs) {
+        const json = logJson(entry);
+        const request = json.request as Record<string, string>;
+        const response = json.response as Record<string, string>;
+        assert.equal(json.type, "exchange");
+        assert.equal(response.Grid, `reply-${request.foo}`);
+      }
+      firstSocket.destroy();
+      secondSocket.destroy();
     } finally {
       await server.stop();
     }
@@ -598,7 +1277,12 @@ test("local server filters control frames and recognizes E007 request frames", a
   });
   try {
     const control = mobileTztFrame({ action: 46, reqNo: "1" });
+    const nativeRequests = NATIVE_LOG_FILTER_ACTIONS.map((action, index) => mobileTztFrame({
+      action: Number(action),
+      reqNo: String(10 + index),
+    }));
     const business = mobileTztFrame({ action: 49001, reqNo: "7", magic: "E007" });
+    const requestBytes = Buffer.concat([control, ...nativeRequests, business]);
     const fixture = await createFixture(directory);
     await new Promise<void>((resolve, reject) => {
       upstream.once("error", reject);
@@ -614,7 +1298,7 @@ test("local server filters control frames and recognizes E007 request frames", a
     try {
       const started = await server.start();
       const socket = await connect(started.port);
-      socket.write(Buffer.concat([control, business]));
+      socket.write(requestBytes);
       const logs = await waitFor(() => {
         const entries = server.status().logs.filter((entry) => entry.kind === "request" && entry.protocol === "tcp");
         return entries.length >= 1 ? entries : undefined;
@@ -626,7 +1310,7 @@ test("local server filters control frames and recognizes E007 request frames", a
       assert.equal(json.Action, "49001");
       assert.equal("frame" in json, false);
       assert.equal((json.request as Record<string, unknown>).Reqno, "7");
-      assert.equal(Buffer.concat(received).equals(Buffer.concat([control, business])), true);
+      assert.equal(Buffer.concat(received).equals(requestBytes), true);
       socket.destroy();
     } finally {
       await server.stop();

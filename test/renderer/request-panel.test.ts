@@ -6,7 +6,7 @@ import { workspaceGroups } from "../../src/renderer/workspace-navigation";
 
 test("workspace navigation places request debugging under the workbench and removes request history", () => {
   assert.deepEqual(workspaceGroups.run.items.map((item) => item.route), ["workbench", "debug", "activity", "json", "mock", "local-service"]);
-  assert.deepEqual(workspaceGroups.run.items.map((item) => item.label), ["工作台", "请求调试", "活动", "JSON 可视化", "Mock 数据", "本地服务器"]);
+  assert.deepEqual(workspaceGroups.run.items.map((item) => item.label), ["工作台", "请求调试", "日志", "JSON 可视化", "Mock 数据", "本地服务器"]);
   assert.equal("debug" in workspaceGroups, false);
   assert.doesNotMatch(JSON.stringify(workspaceGroups), /请求历史/);
 });
@@ -69,8 +69,16 @@ test("app opens the generated test identity preview after a successful customer-
   assert.match(dialogSource, /FONT_FAMILY = "sans-serif"/);
   assert.match(dialogSource, /ctx\.fillText\(birth\.month, Number\(birth\.month\) > 9 \? 305 : 315, 258\)/);
   assert.match(dialogSource, /ctx\.fillText\("-", 534, 504\)/);
-  assert.match(dialogSource, /const digits = value\.replace\(\/\\D\/g, ""\)/);
-  assert.match(dialogSource, /placeholder="YYYYMMDD" inputMode="numeric" maxLength=\{8\}/);
+  assert.match(dialogSource, /import \{ ProxyDatePicker \} from "\.\/ProxyDatePicker"/);
+  assert.match(dialogSource, /ariaLabel="有效期起"/);
+  assert.match(dialogSource, /ariaLabel="有效期止"/);
+  assert.match(dialogSource, /allowLongTerm/);
+  assert.match(dialogSource, /suggestTestIdCardValidityValue/);
+  assert.match(dialogSource, /lastEditedValidityRef/);
+  assert.match(dialogSource, /suggestTestIdCardValidTo/);
+  assert.doesNotMatch(dialogSource, /validateTestIdCardValidity/);
+  assert.doesNotMatch(dialogSource, /aria-invalid/);
+  assert.doesNotMatch(dialogSource, /lf-id-card-validity-error/);
   for (const label of ["姓名", "性别", "民族", "出生日期", "身份证号", "有效期起", "有效期止", "住址", "签发机关"]) {
     assert.match(dialogSource, new RegExp(`<span>${label}</span>`));
   }
@@ -78,7 +86,7 @@ test("app opens the generated test identity preview after a successful customer-
   assert.match(dialogSource, /const customerLabel = `\$\{renderInfo\.name\}/);
   assert.doesNotMatch(dialogSource, /const customerLabel = `客户/);
   assert.match(dialogSource, /id="lf-id-card-editor"/);
-  assert.match(dialogSource, /setRenderInfo\(\{ \.\.\.info \}\)/);
+  assert.match(dialogSource, /setRenderInfo\(nextInfo\)/);
   assert.match(dialogSource, /重新生成/);
   assert.match(dialogSource, /className="lf-id-card-export-actions"/);
   assert.match(dialogSource, /form="lf-id-card-editor"/);
@@ -89,6 +97,58 @@ test("app opens the generated test identity preview after a successful customer-
   assert.match(styles, /\.lf-id-card-foot\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*auto minmax\(0,\s*1fr\) auto;/);
   assert.match(styles, /\.lf-id-card-editor-field input:focus/);
   assert.match(indexSource, /img-src 'self' data: blob:/);
+});
+
+/**
+ * 校验测试证件生成中占位与完成后的证件图片使用相同比例和卡片结构，
+ * 防止加载态高度变化导致弹窗在生成完成时上下弹动。
+ */
+test("test identity preview reserves the same height while generating", async () => {
+  const [dialogSource, styles] = await Promise.all([
+    readFile("src/renderer/components/TestIdCardDialog.tsx", "utf8"),
+    readFile("src/renderer/styles.css", "utf8"),
+  ]);
+  assert.match(dialogSource, /aria-busy=\{rendered === undefined\}/);
+  assert.equal((dialogSource.match(/className="lf-id-card-preview-placeholder"/g) ?? []).length, 2);
+  assert.match(dialogSource, /className="lf-id-card-loading" role="status"/);
+  assert.doesNotMatch(dialogSource, /setRendered\(undefined\)/);
+  assert.match(styles, /\.lf-id-card-grid\s*\{[^}]*position:\s*relative;/);
+  assert.match(styles, /\.lf-id-card-preview-placeholder\s*\{[^}]*aspect-ratio:\s*900 \/ 587;/);
+});
+
+/**
+ * 验证测试证件右上角仅在 action100 携带 FundAccount 时，在客户名称和客户号后展示带独立图标的资金账号。
+ */
+test("test identity preview places FundAccount after customer info with its own icon", async () => {
+  const [dialogSource, styles, navigationSource] = await Promise.all([
+    readFile("src/renderer/components/TestIdCardDialog.tsx", "utf8"),
+    readFile("src/renderer/styles.css", "utf8"),
+    readFile("src/renderer/workspace-navigation.ts", "utf8"),
+  ]);
+  assert.match(dialogSource, /import \{ WorkspaceIcon \} from "\.\/WorkspaceChrome"/);
+  assert.match(dialogSource, /const fundAccount = result\.fundAccount\?\.trim\(\)/);
+  assert.match(
+    dialogSource,
+    /className="lf-id-card-customer"[\s\S]*?\{fundAccount !== undefined && fundAccount !== "" && <span className="lf-id-card-fund-account"[\s\S]*?<WorkspaceIcon name="wallet"[\s\S]*?className="lf-activity-detail-close"/,
+  );
+  assert.match(styles, /\.lf-id-card-fund-account\s*\{[^}]*max-width:/);
+  assert.match(styles, /\.lf-id-card-fund-account \.lf-icon\s*\{[^}]*width:\s*13px;/);
+  assert.match(styles, /\.lf-id-card-fund-account > span\s*\{[^}]*text-overflow:\s*ellipsis;/);
+  assert.match(navigationSource, /wallet:\s*\[/);
+});
+
+/**
+ * 校验编辑有效期截止日后的预览链路会把 30001231 按长期有效处理，
+ * 从而选择长期版背面模板并绘制“长期”而不是拆成 3000 年 12 月 31 日。
+ */
+test("test identity preview renders valid-to 30001231 as long-term", async () => {
+  const [dialogSource, pickerSource] = await Promise.all([
+    readFile("src/renderer/components/TestIdCardDialog.tsx", "utf8"),
+    readFile("src/renderer/components/ProxyDatePicker.tsx", "utf8"),
+  ]);
+  assert.match(pickerSource, /normalizeTestIdCardDateInput\(event\.target\.value, allowLongTerm\)/);
+  assert.match(dialogSource, /normalizeTestIdCardDateInput\(renderInfo\.validTo, true\) === "长期"/);
+  assert.match(dialogSource, /normalizeTestIdCardDateInput\(info\.validTo, true\)/);
 });
 
 test("request port remains editable when its draft is cleared", async () => {
